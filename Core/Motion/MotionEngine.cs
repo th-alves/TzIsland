@@ -198,14 +198,8 @@ public static class MotionEngine
                 _delay = 0;
             }
             if (dt <= 0) return true;
-            int n = Math.Max(1, (int)Math.Ceiling(dt / 0.004));
-            double h = dt / n;
-            for (int i = 0; i < n; i++)
-            {
-                double a = -_spec.K * (_v - _target) - _spec.C * _vel;
-                _vel += a * h;
-                _v += _vel * h;
-            }
+            var (x, v) = Spring.Solve(_v - _target, _vel, _spec.K, _spec.C, dt);
+            _v = _target + x; _vel = v;
             _o.SetValue(_p, _v);
             if (Math.Abs(_v - _target) < _spec.Eps && Math.Abs(_vel) < _spec.VelEps) { Settle(); return false; }
             return true;
@@ -306,14 +300,8 @@ public static class MotionEngine
                 dt = -_delay; _delay = 0;
             }
             if (dt <= 0) return true;
-            int n = Math.Max(1, (int)Math.Ceiling(dt / 0.004));
-            double h = dt / n;
-            for (int i = 0; i < n; i++)
-            {
-                double a = -_spec.K * (_v - 1) - _spec.C * _vel;
-                _vel += a * h;
-                _v += _vel * h;
-            }
+            var (x, v) = Spring.Solve(_v - 1, _vel, _spec.K, _spec.C, dt);
+            _v = 1 + x; _vel = v;
             Write(_v);
             if (Math.Abs(_v - 1) < _spec.Eps && Math.Abs(_vel) < _spec.VelEps) { Write(1); _dead = true; MotionEngine.Forget(this); return false; }
             return true;

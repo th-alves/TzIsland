@@ -1,7 +1,7 @@
 namespace TzIsland;
 
 /// <summary>
-/// Mola amortecida (integração semi-implícita com sub-passos). Preserva velocidade ao trocar o alvo
+/// Mola amortecida resolvida pela forma fechada (ver <see cref="Solve"/>). Preserva velocidade ao trocar o alvo
 /// no meio da animação — é isso que dá a sensação "física" de interfaces da Apple.
 /// </summary>
 public sealed class Spring
@@ -38,17 +38,48 @@ public sealed class Spring
 
     public void Step(double dt)
     {
-        if (_delay > 0) { _delay -= dt; return; }
         if (dt <= 0) return;
-        int n = Math.Max(1, (int)Math.Ceiling(dt / 0.004));
-        double h = dt / n;
-        for (int i = 0; i < n; i++)
+        if (_delay > 0)
         {
-            double a = -Stiffness * (Value - Target) - Damping * Velocity;
-            Velocity += a * h;
-            Value += Velocity * h;
+            if (_delay >= dt) { _delay -= dt; return; }
+            dt -= _delay; _delay = 0;      // a sobra do atraso já é movimento neste mesmo quadro
         }
+        var (x, v) = Solve(Value - Target, Velocity, Stiffness, Damping, dt);
+        Value = Target + x; Velocity = v;
         if (Math.Abs(Value - Target) < Epsilon && Math.Abs(Velocity) < VelocityEpsilon) { Value = Target; Velocity = 0; }
+    }
+
+    /// <summary>
+    /// Um passo da mola amortecida (massa 1) em forma fechada: valor e velocidade <paramref name="dt"/> segundos
+    /// depois de partir de <paramref name="x"/>/<paramref name="v"/> rumo a zero, para rigidez <paramref name="k"/>
+    /// e amortecimento <paramref name="c"/>. Cobre os três regimes (sub-amortecida, crítica e super-amortecida).
+    /// É o que torna a animação independente do quadro: 1 quadro de 32 ms cai no mesmo ponto que 2 de 16 ms, e o
+    /// rabo do assentamento não carrega erro de integração nenhum — com os sub-passos de Euler o mesmo dt longo
+    /// chegava alguns milésimos fora, e um engasgo mudava o desenho.
+    /// </summary>
+    public static (double value, double velocity) Solve(double x, double v, double k, double c, double dt)
+    {
+        if (dt <= 0) return (x, v);
+        if (!(k > 1e-9)) return (x + v * dt, v);          // sem rigidez não há oscilação: segue reto
+        if (!(c >= 0)) c = 0;
+        double a = c / 2;                                  // ζω
+        double disc = a * a - k;                           // (ζ² − 1)ω²
+        if (disc < -1e-12)
+        {
+            double wd = Math.Sqrt(k - a * a);              // ω√(1 − ζ²)
+            double e = Math.Exp(-a * dt), cs = Math.Cos(wd * dt), sn = Math.Sin(wd * dt);
+            double b = (v + a * x) / wd;
+            return (e * (x * cs + b * sn), e * (v * cs - (k * x + a * v) / wd * sn));
+        }
+        if (disc <= 1e-12)                                 // amortecimento crítico: sem oscilação, a volta mais rápida
+        {
+            double e = Math.Exp(-Math.Sqrt(k) * dt), b = v + Math.Sqrt(k) * x;
+            return (e * (x + b * dt), e * (v - Math.Sqrt(k) * b * dt));
+        }
+        double s = Math.Sqrt(disc), r1 = -a + s, r2 = -a - s;   // duas exponenciais reais
+        double c2 = (v - r1 * x) / (r2 - r1), c1 = x - c2;
+        double e1 = Math.Exp(r1 * dt), e2 = Math.Exp(r2 * dt);
+        return (c1 * e1 + c2 * e2, r1 * c1 * e1 + r2 * c2 * e2);
     }
 }
 
@@ -236,6 +267,39 @@ public static class HitRegion
             rects.Add(new Int32Rect(x + r + inset, y + h - 1 - d, rowW, 1));
         }
         return rects;
+    }
+
+    /// <summary>Raio efetivo da caixa arredondada (Flutuante), em DIPs — limitado a meia menor dimensão.</summary>
+    public static double Radius(double radius, double w, double h) => Math.Clamp(radius, 0, Math.Min(w, h) / 2);
+
+    /// <summary>Ombro do notch (Clássico), em DIPs: 30% da altura, no máximo 11 px.</summary>
+    public static double Ear(double h) => Math.Min(11, Math.Max(0, h * 0.3));
+
+    /// <summary>Raio da base do notch, em DIPs — o mesmo limite que o <see cref="NotchGeo"/> aplica ao desenhar.</summary>
+    public static double NotchBottom(double radius, double w, double h, double ear)
+        => Math.Clamp(Radius(radius, w, h), 0, Math.Max(0, Math.Min((w - 2 * ear) / 2, h - ear)));
+
+    /// <summary>
+    /// Região que a janela aplica num quadro: a silhueta do modo atual (caixa arredondada no Flutuante, notch no
+    /// Clássico já com a folga de <see cref="Grow"/>) convertida para pixels do dispositivo. É a única fonte da
+    /// região — o <c>BuildHitRgn</c> só transforma isso em <c>HRGN</c>, e o teste de cobertura desenha a silhueta a
+    /// partir dos mesmos raios para conferir que nenhum pixel desenhado fica de fora.
+    /// </summary>
+    public static List<Int32Rect> Island(bool floating, double dpi, double w, double h, double left, double top, double radius, int grow = 2)
+    {
+        int x = (int)Math.Round(left * dpi), y = (int)Math.Round(top * dpi);
+        int pw = Math.Max(1, (int)Math.Round(w * dpi)), ph = Math.Max(1, (int)Math.Round(h * dpi));
+        List<Int32Rect> rects;
+        if (floating)
+        {
+            rects = Rectangles(x, y, pw, ph, (int)Math.Round(Radius(radius, w, h) * dpi));
+        }
+        else
+        {
+            double ear = Ear(h);
+            rects = Notch(x, y, pw, ph, (int)Math.Round(ear * dpi), (int)Math.Round(NotchBottom(radius, w, h, ear) * dpi));
+        }
+        return Grow(rects, grow);
     }
 
 }
