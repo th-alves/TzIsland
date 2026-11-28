@@ -103,39 +103,50 @@ public static class Cli
 public static class Ipc
 {
     const string PipeName = "TzIsland.ipc.v2";
+    /// <summary>Aceitadores em paralelo. Com um só (max 1 instância, recriada a cada leitura), quem
+    /// conectava na janela entre a leitura e a recriação do pipe ficava sem atendimento.</summary>
+    const int Workers = 4;
 
     public static void Send(IpcMessage m)
     {
-        try
+        // Duas tentativas: a primeira pode cair exatamente na janela em que o servidor fecha e
+        // recria o pipe. Antes o catch engolia isso e o comando (timer, volume, notificação) sumia.
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            using var c = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
-            c.Connect(1500);
-            using var w = new StreamWriter(c) { AutoFlush = true };
-            w.WriteLine(JsonSerializer.Serialize(m));
+            try
+            {
+                using var c = new NamedPipeClientStream(".", PipeName, PipeDirection.Out);
+                c.Connect(1500);
+                using var w = new StreamWriter(c) { AutoFlush = true };
+                w.WriteLine(JsonSerializer.Serialize(m));
+                return;
+            }
+            catch { if (attempt == 0) Thread.Sleep(150); /* instância principal indisponível */ }
         }
-        catch { /* instância principal indisponível */ }
     }
 
     public static void StartServer(Action<IpcMessage> onMessage)
     {
-        Task.Run(async () =>
+        for (int i = 0; i < Workers; i++) Task.Run(() => AcceptLoop(onMessage));
+    }
+
+    static async Task AcceptLoop(Action<IpcMessage> onMessage)
+    {
+        while (true)
         {
-            while (true)
+            try
             {
-                try
-                {
-                    using var s = new NamedPipeServerStream(PipeName, PipeDirection.In, 1,
-                        PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
-                    await s.WaitForConnectionAsync();
-                    using var r = new StreamReader(s);
-                    var line = await r.ReadLineAsync();
-                    if (line == null) continue;
-                    var m = JsonSerializer.Deserialize<IpcMessage>(line);
-                    if (m != null) onMessage(m);
-                }
-                catch { await Task.Delay(300); }
+                using var s = new NamedPipeServerStream(PipeName, PipeDirection.In, Workers,
+                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                await s.WaitForConnectionAsync();
+                using var r = new StreamReader(s);
+                var line = await r.ReadLineAsync();
+                if (line == null) continue;
+                var m = JsonSerializer.Deserialize<IpcMessage>(line);
+                if (m != null) onMessage(m);
             }
-        });
+            catch { await Task.Delay(300); }
+        }
     }
 }
 

@@ -15,6 +15,8 @@ public static class Backup
     public const int SchemaVersion = 2;
     const string ManifestName = "manifest.json";
     const int KeepAuto = 7;
+    /// <summary>Subpasta das imagens fixadas (mesmo nome usado por ClipboardService).</summary>
+    const string ClipsDir = "clips";
 
     public sealed record Manifest(int Schema, string App, string Version, DateTime CreatedUtc, int Files, string[] Names);
 
@@ -35,6 +37,16 @@ public static class Backup
         catch (Exception e) { Log.Write(e); LastMessage = "Falha ao exportar: " + e.Message; return ""; }
     }
 
+    /// <summary>Entradas com subpasta aceitas na importação: só PNGs soltos de clips\ (nada de outras pastas).</summary>
+    static bool AllowedEntry(string rel)
+    {
+        var parts = rel.Split('/');
+        return parts.Length == 2
+            && parts[0].Equals(ClipsDir, StringComparison.OrdinalIgnoreCase)
+            && parts[1].Length > 0
+            && Path.GetExtension(parts[1]).Equals(".png", StringComparison.OrdinalIgnoreCase);
+    }
+
     static bool Skipped(string name) =>
         name.Equals("log.txt", StringComparison.OrdinalIgnoreCase) ||
         name.StartsWith("log.", StringComparison.OrdinalIgnoreCase) ||
@@ -48,6 +60,11 @@ public static class Backup
         var files = Directory.Exists(dir)
             ? Directory.EnumerateFiles(dir).Select(Path.GetFileName).Where(n => n != null && !Skipped(n!)).Select(n => n!).ToList()
             : new List<string>();
+        // As imagens dos fixados ficam em clips\ (fora da raiz). Sem elas, restaurar o cofre deixa
+        // itens de imagem apontando para PNGs inexistentes, que a carga descarta em silêncio.
+        if (Directory.Exists(Path.Combine(dir, ClipsDir)))
+            files.AddRange(Directory.EnumerateFiles(Path.Combine(dir, ClipsDir), "*.png")
+                .Select(p => ClipsDir + "/" + Path.GetFileName(p)));
 
         using var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create);
         // Manifest primeiro: um leitor sabe o que esperar antes de extrair qualquer coisa.
@@ -56,7 +73,7 @@ public static class Backup
             w.Write(JsonSerializer.Serialize(manifest, Settings.JsonOpt));
 
         foreach (var name in files)
-            zip.CreateEntryFromFile(Path.Combine(dir, name), name, CompressionLevel.Optimal);
+            zip.CreateEntryFromFile(Path.Combine(dir, name.Replace('/', Path.DirectorySeparatorChar)), name, CompressionLevel.Optimal);
     }
 
     static string Version()
@@ -109,10 +126,13 @@ public static class Backup
             string name = entry.Name;
             if (string.IsNullOrEmpty(name)) continue;
             if (name.Equals(ManifestName, StringComparison.OrdinalIgnoreCase)) continue;
-            if (entry.FullName != name) continue;                 // subpasta/segmento extra: ignora
+            string rel = entry.FullName.Replace('\\', '/');
+            if (rel != name && !AllowedEntry(rel)) continue;      // subpasta: só clips/*.png
             if (name.Contains("..", StringComparison.Ordinal)) continue;
-            string target = Path.GetFullPath(Path.Combine(dir, name));
+            string target = Path.GetFullPath(Path.Combine(dir, rel.Replace('/', Path.DirectorySeparatorChar)));
             if (!target.StartsWith(Path.GetFullPath(dir) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
+            var parent = Path.GetDirectoryName(target);
+            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
             entry.ExtractToFile(target, true);
             n++;
         }

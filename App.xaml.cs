@@ -104,6 +104,8 @@ public partial class App : Application
             return;
         }
 
+        if (shot.Matrix) { RunDpiMatrix(shot); return; }
+
         var win = new IslandWindow();
         win.Show();
         Dispatcher.InvokeAsync(() =>
@@ -114,11 +116,51 @@ public partial class App : Application
                 win.ApplyShotState(shot.State);
                 win.UpdateLayout();
                 string suffix = shot.Page != null ? "-" + shot.Page : "";
-                Log.Write("shot: " + Shot.Save((FrameworkElement)win.Content, win.Width, win.Height, shot.Dir, shot.State + suffix, shot.Scale));
+                string? tag = shot.Dpi > 0 ? $"dpi{shot.Dpi:0}" : null;
+                Log.Write("shot: " + Shot.Save((FrameworkElement)win.Content, win.Width, win.Height, shot.Dir, shot.State + suffix, shot.EffectiveScale, tag));
             }
             catch (Exception ex) { Log.Write(ex); }
             Shutdown();
         }, DispatcherPriority.ApplicationIdle);
+    }
+
+    /// <summary>
+    /// Matriz de DPI: um PNG por densidade × estilo, mais um relatório. Fecha o ponto cego que várias
+    /// etapas terminaram com "150% e o Clássico não foram inspecionados": agora são 8 casos por comando.
+    /// </summary>
+    async void RunDpiMatrix(Shot.Args shot)
+    {
+        var lines = new List<string>
+        {
+            $"matriz de DPI · estado {shot.State}{(shot.Page != null ? " · página " + shot.Page : "")} · tamanhos padrão 150x36 / 760x356"
+        };
+        try
+        {
+            foreach (var dpi in Shot.Args.Dpis)
+                foreach (var style in new[] { IslandStyle.Floating, IslandStyle.Classic })
+                {
+                    Settings.Current.Style = style;
+                    Settings.Current.CollapsedWidth = 150; Settings.Current.CollapsedHeight = 36;
+                    Settings.Current.ExpandedWidth = 760; Settings.Current.ExpandedHeight = 356;
+                    string mode = style == IslandStyle.Floating ? "flutuante" : "classico";
+                    var win = new IslandWindow();
+                    win.Show();
+                    await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);   // layout pronto antes de medir
+                    if (shot.Page != null) win.ShotPage(shot.Page);
+                    win.ApplyShotState(shot.State);
+                    win.UpdateLayout();
+                    string name = $"dpi{dpi}-{mode}-{shot.State}{(shot.Page != null ? "-" + shot.Page : "")}";
+                    var path = Shot.Save((FrameworkElement)win.Content, win.Width, win.Height, shot.Dir, name, dpi / 100.0);
+                    int pw = (int)Math.Ceiling(win.Width * dpi / 100), ph = (int)Math.Ceiling(win.Height * dpi / 100);
+                    lines.Add($"{dpi,3}% · {mode,-9} · {win.Width:0}x{win.Height:0} dip · {pw}x{ph} px · {Path.GetFileName(path)}");
+                    win.Close();
+                }
+        }
+        catch (Exception e) { Log.Write(e); lines.Add("erro: " + e.Message); }
+
+        try { File.WriteAllLines(Path.Combine(shot.Dir, "dpi-report.txt"), lines); } catch (Exception e) { Log.Write(e); }
+        foreach (var l in lines) Log.Write("shot: " + l);
+        Shutdown();
     }
 
     void OnSettings()
@@ -133,6 +175,7 @@ public partial class App : Application
         var menu = new System.Windows.Forms.ContextMenuStrip();
         menu.Items.Add("Expandir / recolher", null, (_, _) => Dispatcher.Invoke(() => IslandWindow.Instance?.OpenPage("home")));
         menu.Items.Add("Configurações…", null, (_, _) => Dispatcher.Invoke(() => SettingsWindow.ShowSingle().Activate()));
+        menu.Items.Add("Centralizar a ilha no topo", null, (_, _) => Dispatcher.Invoke(() => IslandWindow.Instance?.Recenter()));
         menu.Items.Add("-");
         menu.Items.Add("Sair", null, (_, _) => Dispatcher.Invoke(Shutdown));
         _tray = new System.Windows.Forms.NotifyIcon
@@ -145,10 +188,16 @@ public partial class App : Application
         _tray.DoubleClick += (_, _) => Dispatcher.Invoke(() => SettingsWindow.ShowSingle().Activate());
     }
 
-    protected override async void OnExit(ExitEventArgs e)
+    protected override void OnExit(ExitEventArgs e)
     {
-        try { _tray?.Dispose(); await Svc.StopAsync(); _mutex?.ReleaseMutex(); } catch { }
+        try { _tray?.Dispose(); _mutex?.ReleaseMutex(); } catch { }   // mutex é do thread da UI: soltar aqui, nunca dentro do Task.Run
+        // A atualização é aplicada AQUI, de forma síncrona, antes de qualquer espera. Com OnExit
+        // async void o processo podia encerrar no primeiro await e o Velopack nunca recebia o apply
+        // ("Atualizar agora" fechava o app e continuava na versão antiga).
         if (RestartForUpdate) Svc.Updates.ApplyAndRestart();   // encerrou de vez → o Velopack aplica e reabre
+        // Serviços: melhor esforço com prazo e fora do dispatcher (que já está encerrando). Segurar a
+        // saída do app seria pior do que não liberar a câmera a tempo — o SO libera no fim do processo.
+        try { Task.Run(Svc.StopAsync).Wait(TimeSpan.FromSeconds(2)); } catch { }
         base.OnExit(e);
     }
 }

@@ -201,11 +201,16 @@ public sealed class ClipboardService
     {
         try
         {
+            // Imagem sem bitmap decodificado: sai ANTES de incrementar. Antes o return acontecia
+            // depois do _suppress++, e como nada era posto na área de transferência nenhum
+            // WM_CLIPBOARDUPDATE chegava para consumir o contador — a próxima cópia real era
+            // engolida em silêncio e a seguinte ficava dependendo de um evento que já passou.
+            if (it.Kind == ClipKind.Image && it.Image == null) return false;
             _suppress++;
             switch (it.Kind)
             {
                 case ClipKind.Text: Clipboard.SetText(it.Text); break;
-                case ClipKind.Image: if (it.Image == null) return false; Clipboard.SetImage(it.Image); break;
+                case ClipKind.Image: Clipboard.SetImage(it.Image!); break;
                 case ClipKind.Files:
                     var sc = new System.Collections.Specialized.StringCollection();
                     foreach (var p in it.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries)) sc.Add(p);

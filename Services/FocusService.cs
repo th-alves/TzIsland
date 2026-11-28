@@ -108,7 +108,12 @@ public sealed class FocusService
 
     /// <summary>Ajusta o timer por partes (rolagem sobre os minutos ou sobre os segundos).</summary>
     public void TimerAdjust(int deltaMinutes, int deltaSeconds)
-        => TimerSet(Timer.Minutes + deltaMinutes, Timer.Seconds + deltaSeconds);
+    {
+        // Soma em segundos TOTAIS (10:00 -1 s = 9:59, 10:59 +1 s = 11:00): antes os segundos eram clampados em
+        // 0..59 antes da soma, então em :00 descer e em :59 subir não faziam nada. O piso/teto ficam no TimerSet.
+        int total = Timer.Minutes * 60 + Timer.Seconds + deltaMinutes * 60 + deltaSeconds;
+        TimerSet(total / 60, total % 60);
+    }
 
     // ---------- Cronômetro ----------
     public void WatchToggle() { if (Watch.Running) Watch.Pause(); else Watch.Start(); Changed(); }
