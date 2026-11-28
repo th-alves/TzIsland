@@ -51,6 +51,7 @@ public sealed class HomePage : PageBase, ICardPage
 
     // Cartões do Início, na ordem escolhida pelo usuário (Configurações > Módulos > Cartões da página Início).
     readonly Border _clockCard, _npCard;
+    Border? _welcome;   // cartão de primeira execução
 
     public HomePage()
     {
@@ -136,11 +137,51 @@ public sealed class HomePage : PageBase, ICardPage
         _ = new MovableCard("home.weather", "Clima", wxCard);
         _ = new MovableCard("home.agenda", "Agenda", agCard);
 
-        var scroll = K.Scroll(Board.Host);
+        // Boas-vindas acima da grade: rolam junto e o cartão some para sempre no "Entendi".
+        var body = new StackPanel();
+        if (!Settings.Current.WelcomeDone) body.Children.Add(WelcomeCard());
+        body.Children.Add(Board.Host);
+        var scroll = K.Scroll(body);
         Scroller = scroll;
         Root.Children.Add(scroll.At(row: 1));
         _t.Tick += (_, _) => Tick();
         Settings.Changed += OnSettingsChanged;
+    }
+
+    /// <summary>
+    /// Primeira execução: as quatro coisas que ninguém descobre sozinho. O "Entendi" grava
+    /// Settings.WelcomeDone e o cartão não volta.
+    /// </summary>
+    Border WelcomeCard()
+    {
+        var g = K.Rows("auto", "auto");
+        var head = K.Cols("*", "auto");
+        head.Children.Add(FK.Header(Ico.Make("home", 12, K.Label, 1.9), "Bem-vindo ao TzIsland"));
+        head.Children.Add(K.TextBtn("Entendi", () =>
+        {
+            Settings.Current.WelcomeDone = true;
+            Settings.Save();
+            if (_welcome != null) _welcome.Visibility = Visibility.Collapsed;
+        }).At(col: 1));
+        g.Children.Add(head);
+
+        var tips = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+        void Tip(string text)
+        {
+            var t = K.T(text, 11.5, K.Dim);
+            t.TextWrapping = TextWrapping.Wrap;
+            tips.Children.Add(t.M(0, 0, 0, 4));
+        }
+        Tip("Clique na ilha para abrir.");
+        Tip("Ctrl + K abre a paleta de comandos.");
+        Tip("Role o mouse sobre a pílula recolhida para mudar o volume.");
+        Tip("A engrenagem na ilha (ou o ícone perto do relógio) abre as Configurações.");
+        g.Children.Add(tips.At(row: 1));
+
+        _welcome = FK.Card(g, 18);
+        _welcome.Padding = new Thickness(16, 12, 16, 12);
+        _welcome.Margin = new Thickness(0, 0, 0, 8);
+        return _welcome;
     }
 
     /// <summary>Linha com 3 itens igualmente espaçados.</summary>
@@ -457,11 +498,10 @@ public sealed class MediaPage : PageBase
         _bg.Source = Settings.Current.MediaBlurBackground ? m.Cover : null;
         _eq.Playing = m.Playing;
         _play.Content = K.Glyph(m.Playing ? "\uE769" : "\uE768", 18, K.Ink);
-        _shuffle.Content = K.Glyph("\uE8B1", 13, m.Shuffle ? K.Violet : K.Muted); _shuffle.IsEnabled = m.CanShuffle;
-        _repeat.Content = K.Glyph(m.Repeat == MediaPlaybackAutoRepeatMode.Track ? "\uE8ED" : "\uE8EE", 13, m.Repeat == MediaPlaybackAutoRepeatMode.None ? K.Muted : K.Violet);
-        _repeat.IsEnabled = m.CanRepeat;
-        _shuffle.Content = K.Glyph("\uE8B1", 13, m.Shuffle ? _acc : K.Muted);
+        // Uma atribuição só, com a cor de acento atual (antes o mesmo par era escrito duas vezes: K.Violet e _acc).
+        _shuffle.Content = K.Glyph("\uE8B1", 13, m.Shuffle ? _acc : K.Muted); _shuffle.IsEnabled = m.CanShuffle;
         _repeat.Content = K.Glyph(m.Repeat == MediaPlaybackAutoRepeatMode.Track ? "\uE8ED" : "\uE8EE", 13, m.Repeat == MediaPlaybackAutoRepeatMode.None ? K.Muted : _acc);
+        _repeat.IsEnabled = m.CanRepeat;
         ApplyAccent(true);
         if (_lyricsOn) RequestLyrics();
     }
