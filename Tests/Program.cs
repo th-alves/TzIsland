@@ -1,5 +1,10 @@
 using System.IO;
 using System.IO.Compression;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace TzIsland.Tests;
 
@@ -18,20 +23,27 @@ static class Program
         else { _fail++; Console.WriteLine($"  FAIL {name}{(detail is null ? "" : " — " + detail)}"); }
     }
 
+    [STAThread]                 // o RenderTargetBitmap do teste de silhueta precisa de STA
     static int Main()
     {
         Springs();
         Intensity();
         Notch();
         HitRegion();
+        Silhouette();
         Radial();
         BackupRoundTrip();
         BackupRejectsTraversal();
         BackupManifest();
+        BackupImages();
         CalendarRecurrence();
         LogRotation();
         Durations();
         DiagnosticsGroups();
+        Supervisor();
+        WelcomeSetting();
+        ShotArgs();
+        PlacementTests();
         Console.WriteLine($"\n{_pass} passaram, {_fail} falharam");
         return _fail == 0 ? 0 : 1;
     }
@@ -59,6 +71,42 @@ static class Program
         c.To(100); c.Step(0.05);
         double mid = c.Value; c.Cancel();
         Check("cancelar preserva o valor visual", Math.Abs(c.Value - mid) < 0.001 && Math.Abs(c.Velocity) < 0.001);
+
+        // Forma fechada: o passo não depende do tamanho do quadro. Um engasgo de 32 ms tem de cair no mesmo
+        // ponto que dois quadros de 16 ms — com os sub-passos de Euler isso era só uma aproximação.
+        var one = Spring.Solve(100, 0, 320, 24, 0.032);
+        var half = Spring.Solve(100, 0, 320, 24, 0.016);
+        var two = Spring.Solve(half.value, half.velocity, 320, 24, 0.016);
+        Check("passo exato independe do tamanho do quadro",
+            Math.Abs(one.value - two.value) < 1e-9 && Math.Abs(one.velocity - two.velocity) < 1e-9,
+            $"{one.value:0.######} vs {two.value:0.######}");
+
+        // Contra uma integração bem fina: o erro tem de ser de arredondamento, não de método.
+        double ex = 100, ev = 0;
+        for (int i = 0; i < 2500; i++)
+        {
+            double a = -320 * ex - 24 * ev;
+            ev += a * 0.00002;
+            ex += ev * 0.00002;
+        }
+        var closed = Spring.Solve(100, 0, 320, 24, 0.05);
+        Check("forma fechada bate com a integração fina", Math.Abs(closed.value - ex) < 0.05, $"{closed.value:0.####} vs {ex:0.####}");
+
+        // Amortecimento crítico: volta o mais rápido possível e nunca passa do alvo.
+        double cx = 100, cv = 0, worst = 0;
+        for (int i = 0; i < 200; i++) { var (nx, nv) = Spring.Solve(cx, cv, 320, 2 * Math.Sqrt(320), 0.008); cx = nx; cv = nv; worst = Math.Min(worst, cx); }
+        Check("crítico não ultrapassa o alvo", worst > -1e-6 && Math.Abs(cx) < 1e-3, $"mínimo {worst:0.######}");
+
+        // Super-amortecido: volta sem oscilar (o outro regime real da equação).
+        var over = Spring.Solve(100, 0, 170, 60, 0.05);
+        Check("super-amortecido volta sem oscilar", over.value > 0 && over.value < 100 && over.velocity < 0, $"{over.value:0.###}");
+
+        // A sobra do atraso já é movimento no mesmo quadro (antes o quadro inteiro era perdido).
+        var rem = new Spring(0);
+        rem.To(100, 0.01, 320, 24);
+        rem.Step(0.016);
+        Check("sobra do atraso move no mesmo quadro", rem.Value > 0, $"{rem.Value:0.####}");
+        Check("sem tempo não há passo", Spring.Solve(5, 1, 320, 24, 0) == (5, 1));
     }
 
     static void Intensity()
@@ -98,7 +146,8 @@ static class Program
         Check("retângulos válidos", wide.All(r => r.Width > 0 && r.Height > 0));
         var none = TzIsland.HitRegion.Rectangles(0, 0, 0, 0, 5);
         Check("tamanho zero não gera retângulo", none.Count == 0);
-        // Folga de 1 px: a região corta pixels inteiros e precisa incluir o degradê antialiasado da borda.
+        // Grow dilata px por lado: a região corta pixels inteiros e precisa incluir o degradê antialiasado da borda
+        // (a janela usa 2 px — ver o teste de silhueta abaixo, que confere isso com pixels de verdade).
         var grown = TzIsland.HitRegion.Grow(rects, 1);
         Check("folga cresce 1 px por lado", grown[0].X == rects[0].X - 1 && grown[0].Y == rects[0].Y - 1
             && grown[0].Width == rects[0].Width + 2 && grown[0].Height == rects[0].Height + 2);
@@ -110,6 +159,111 @@ static class Program
         Check("ombros do notch não capturam clique", notch.Where(r => r.Y >= 1 && r.Y < 11).All(r => r.X >= 1));
         Check("notch não estoura a caixa", notch.All(r => r.X >= 0 && r.Y >= 0 && r.X + r.Width <= 200 && r.Y + r.Height <= 36));
         Check("notch com altura zero não gera retângulo", TzIsland.HitRegion.Notch(0, 0, 200, 0, 11, 20).Count == 0);
+    }
+
+    /// <summary>
+    /// Cobertura da região de cliques: desenha a silhueta como o app desenha (clip arredondado no Flutuante,
+    /// geometria de notch no Clássico) e confere que o recorte da janela não come nenhum pixel com alfa. É o teste
+    /// que pega o bug que já voltou duas vezes — a silhueta da janela divergindo da silhueta desenhada; fora de
+    /// 100% a ilha cai no meio do pixel e só 2 px de folga cobrem o degradê da borda.
+    /// </summary>
+    static void Silhouette()
+    {
+        Console.WriteLine("silhueta: alfa desenhado × região da janela");
+        // Tamanhos padrão do app (Configurações > layout): recolhido 150×36 e expandido 760×356.
+        var states = new (string name, double w, double h, double r)[]
+        {
+            ("recolhido", 150, 36, 18),
+            ("expandido", 760, 356, 22),
+        };
+        foreach (var (dpiName, s) in new[] { ("100%", 1.0), ("125%", 1.25), ("150%", 1.5), ("200%", 2.0) })
+        {
+            foreach (bool floating in new[] { true, false })
+            {
+                string mode = floating ? "Flutuante" : "Clássico";
+                var problems = new List<string>();
+                int drawn = 0, cutsExact = 0;
+                // 0 = alinhado ao pixel; 0,5 = o caso comum fora de 100% (left*dpi cai no meio do pixel).
+                foreach (var st in states)
+                    foreach (double off in new[] { 0.0, 0.5 })
+                    {
+                        var c = Coverage(floating, s, st.w, st.h, st.r, off);
+                        drawn += c.drawn;
+                        cutsExact += c.cutExact;
+                        if (c.cut > 0 || c.drawn == 0)
+                            problems.Add($"{st.name} off {off:0.#}: {c.cut} px cortados (alfa máx {c.max}), {c.drawn} desenhados");
+                    }
+                Check($"{mode} {dpiName}: região cobre todo pixel desenhado", problems.Count == 0, string.Join("; ", problems));
+                Check($"{mode} {dpiName}: teste não é vazio", drawn > 0 && cutsExact > 0, $"desenhados {drawn}, sem folga {cutsExact} cortados");
+            }
+        }
+    }
+
+    /// <summary>Desenha a silhueta, recorta com a região real e conta os pixels com alfa que ficaram de fora.</summary>
+    static (int drawn, int cut, int cutExact, int max) Coverage(bool floating, double dpi, double w, double h, double radius, double off)
+    {
+        double pw = w * dpi, ph = h * dpi;
+        int cw = (int)Math.Ceiling(pw) + 8, ch = (int)Math.Ceiling(ph) + 8;
+
+        FrameworkElement shape;
+        if (floating)
+        {
+            double rb = TzIsland.HitRegion.Radius(radius, w, h) * dpi;
+            shape = new Border
+            {
+                Width = pw,
+                Height = ph,
+                Background = Brushes.Red,
+                Clip = new RectangleGeometry(new Rect(0, 0, pw, ph), rb, rb),
+            };
+        }
+        else
+        {
+            double ear = TzIsland.HitRegion.Ear(h);
+            var (fill, _) = TzIsland.NotchGeo.Make(pw, ph, ear * dpi, TzIsland.HitRegion.NotchBottom(radius, w, h, ear) * dpi);
+            shape = new System.Windows.Shapes.Path { Data = fill, Fill = Brushes.Red, Width = pw, Height = ph };
+        }
+
+        var canvas = new Canvas { Width = cw, Height = ch, Background = Brushes.Transparent };
+        Canvas.SetLeft(shape, off);
+        Canvas.SetTop(shape, off);
+        canvas.Children.Add(shape);
+        canvas.Measure(new Size(cw, ch));
+        canvas.Arrange(new Rect(0, 0, cw, ch));
+        canvas.UpdateLayout();
+        var rtb = new RenderTargetBitmap(cw, ch, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(canvas);
+        var px = new byte[cw * ch * 4];
+        rtb.CopyPixels(px, cw * 4, 0);
+
+        // A região é a mesma que o BuildHitRgn aplica (grow 0 mostra o que o recorte "cru" comeria).
+        var mask = Mask(TzIsland.HitRegion.Island(floating, dpi, w, h, off / dpi, off / dpi, radius), cw, ch);
+        var exact = Mask(TzIsland.HitRegion.Island(floating, dpi, w, h, off / dpi, off / dpi, radius, 0), cw, ch);
+
+        int drawn = 0, cut = 0, cutExact = 0, max = 0;
+        for (int i = 0; i < cw * ch; i++)
+        {
+            int a = px[i * 4 + 3];
+            if (a == 0) continue;
+            drawn++;
+            if (!exact[i]) cutExact++;
+            if (!mask[i]) { cut++; max = Math.Max(max, a); }
+        }
+        return (drawn, cut, cutExact, max);
+    }
+
+    static bool[] Mask(List<Int32Rect> rects, int cw, int ch)
+    {
+        var m = new bool[cw * ch];
+        foreach (var r in rects)
+        {
+            int x0 = Math.Max(0, r.X), y0 = Math.Max(0, r.Y);
+            int x1 = Math.Min(cw, r.X + r.Width), y1 = Math.Min(ch, r.Y + r.Height);
+            for (int y = y0; y < y1; y++)
+                for (int x = x0; x < x1; x++)
+                    m[y * cw + x] = true;
+        }
+        return m;
     }
 
     static void Notch()
@@ -207,6 +361,32 @@ static class Program
         try { File.Delete(zip); File.Delete(newer); } catch { }
     }
 
+    static void BackupImages()
+    {
+        Console.WriteLine("backup: imagens fixadas em clips/");
+        string a = TempDir(), b = TempDir();
+        Directory.CreateDirectory(Path.Combine(a, "clips"));
+        Directory.CreateDirectory(b);
+        File.WriteAllText(Path.Combine(a, "notes.json"), "n");
+        File.WriteAllBytes(Path.Combine(a, "clips", "fixa.png"), new byte[] { 1, 2, 3 });
+        string zip = TempDir() + ".zip";
+        Backup.ExportTo(zip, a);
+        using (var z = ZipFile.OpenRead(zip))
+            Check("zip leva clips/<id>.png", z.GetEntry("clips/fixa.png") != null);
+        int n = Backup.ImportFrom(zip, b);
+        Check("importa raiz + imagem", n == 2, $"n={n}");
+        Check("PNG restaurado em clips", File.Exists(Path.Combine(b, "clips", "fixa.png")));
+
+        string outra = TempDir() + ".zip";
+        using (var z = ZipFile.Open(outra, ZipArchiveMode.Create))
+        using (var w = new StreamWriter(z.CreateEntry("outra/x.png").Open())) w.Write("x");
+        string c = TempDir(); Directory.CreateDirectory(c);
+        Check("outra subpasta continua ignorada", Backup.ImportFrom(outra, c) == 0);
+
+        Directory.Delete(a, true); Directory.Delete(b, true); Directory.Delete(c, true);
+        try { File.Delete(zip); File.Delete(outra); } catch { }
+    }
+
     static string Ics(string body) => "BEGIN:VCALENDAR\r\n" + body + "END:VCALENDAR\r\n";
 
     static void CalendarRecurrence()
@@ -279,5 +459,115 @@ static class Program
         Check("total de erros", Diagnostics.Errors == 4);
         Check("relatório cita a exceção", Diagnostics.Report().Contains("InvalidOperationException"));
         Diagnostics.Clear();
+    }
+
+    static void Supervisor()
+    {
+        Console.WriteLine("supervisor de serviços");
+        Check("espera dobra a cada tentativa", Health.Backoff(1).TotalSeconds == 60 && Health.Backoff(2).TotalSeconds == 120 && Health.Backoff(3).TotalSeconds == 240);
+        Check("espera tem teto de 15 min", Health.Backoff(9).TotalMinutes == 15);
+
+        bool broken = false;
+        int calls = 0;
+        var w = Health.Track("teste", "Serviço de teste", broken: () => broken, restart: () => { calls++; return Task.CompletedTask; });
+        var t0 = DateTime.Now.AddMinutes(-10);   // no passado: deixa o LastOk real ficar depois do reinício
+
+        Health.TickAsync(t0).GetAwaiter().GetResult();
+        Check("serviço saudável não é reiniciado", calls == 0);
+
+        broken = true;
+        Health.TickAsync(t0).GetAwaiter().GetResult();
+        Check("quebrado é reiniciado", calls == 1, $"n={calls}");
+        Health.TickAsync(t0.AddSeconds(30)).GetAwaiter().GetResult();
+        Check("a espera segura a tentativa seguinte", calls == 1, $"n={calls}");
+        Health.TickAsync(t0.AddSeconds(61)).GetAwaiter().GetResult();
+        Check("passada a espera, tenta de novo", calls == 2, $"n={calls}");
+        Check("conta as tentativas", w.Restarts == 2, $"n={w.Restarts}");
+        Check("resumo cita o serviço", w.Summary(DateTime.Now).Contains("Serviço de teste"));
+
+        broken = false;
+        Health.Ok("teste");
+        Health.TickAsync(t0.AddSeconds(120)).GetAwaiter().GetResult();
+        Check("recuperado zera o backoff", w.Restarts == 0, $"n={w.Restarts}");
+        Check("último sucesso registrado", w.LastOk != null);
+
+        // Desligado nas configurações: nem reinicia, nem aparece como "ok".
+        int offCalls = 0;
+        var off = Health.Track("desligado", "Desligado", enabled: () => false, broken: () => true, restart: () => { offCalls++; return Task.CompletedTask; });
+        Health.TickAsync(t0.AddHours(1)).GetAwaiter().GetResult();
+        Check("serviço desligado não é reiniciado", offCalls == 0, $"n={offCalls}");
+        Check("resumo diz desligado, não ok", off.Summary(t0).Contains("desligado"));
+
+        // Limite de tentativas: um serviço que nunca volta não fica reiniciando para sempre.
+        int capped = 0;
+        var stop = Health.Track("limite", "Limite", broken: () => true, restart: () => { capped++; return Task.CompletedTask; });
+        for (int i = 0; i < 12; i++) Health.TickAsync(t0.AddMinutes(i * 5)).GetAwaiter().GetResult();
+        Check("para depois do limite de tentativas", capped == ServiceWatch.MaxAttempts, $"n={capped}");
+        Check("resumo avisa que desistiu", stop.Summary(t0).Contains("desisti"));
+
+        // Reinício que trava (SMTC pendurado) não pode prender o supervisor.
+        Health.RestartTimeout = TimeSpan.FromMilliseconds(50);
+        int hangCalls = 0;
+        var hang = Health.Track("travado", "Travado", broken: () => true, restart: () => { hangCalls++; return new TaskCompletionSource().Task; });
+        Health.TickAsync(t0.AddHours(2)).GetAwaiter().GetResult();
+        Check("reinício travado não bloqueia o passo", hangCalls == 1, $"n={hangCalls}");
+        Check("o prazo vira uma falha registrada", hang.LastError.Contains("sem resposta"), hang.LastError);
+        Health.RestartTimeout = TimeSpan.FromSeconds(30);
+    }
+
+    static void WelcomeSetting()
+    {
+        Console.WriteLine("boas-vindas");
+        Check("novo usuário vê o cartão", !new AppSettings().WelcomeDone);
+        var salvo = JsonSerializer.Serialize(new AppSettings { WelcomeDone = true }, Settings.JsonOpt);
+        var back = JsonSerializer.Deserialize<AppSettings>(salvo, Settings.JsonOpt)!;
+        Check("o \"Entendi\" persiste no arquivo de ajustes", back.WelcomeDone);
+    }
+
+    static void ShotArgs()
+    {
+        Console.WriteLine("harness --shot");
+        var m = Shot.Parse(new[] { "--shot", "shots", "--matrix", "--state", "expanded" });
+        Check("--matrix liga a varredura", m is { Matrix: true });
+        Check("a varredura cobre 100/125/150/200", Shot.Args.Dpis.SequenceEqual(new[] { 100, 125, 150, 200 }));
+        Check("o estado vem do argumento", m!.Value.State == "expanded");
+
+        var d = Shot.Parse(new[] { "--shot", "shots", "--dpi", "150" });
+        Check("--dpi 150 vira 1,5x", d!.Value.Dpi == 150 && Math.Abs(d.Value.EffectiveScale - 1.5) < 1e-9);
+        Check("sem --dpi, vale o --scale", Shot.Parse(new[] { "--shot", "s", "--scale", "2" })!.Value.EffectiveScale == 2);
+        Check("--dpi inválido é ignorado", Shot.Parse(new[] { "--shot", "s", "--dpi", "abc" })!.Value.Dpi == 0);
+        Check("--dpi fora da faixa é limitado", Shot.Parse(new[] { "--shot", "s", "--dpi", "900" })!.Value.Dpi == 400);
+    }
+
+    static void PlacementTests()
+    {
+        Console.WriteLine("posição da ilha");
+        var main = new System.Windows.Int32Rect(0, 0, 1920, 1080);
+        var inside = TzIsland.Placement.Clamp(main, 100, 20, 150, 36);
+        Check("posição válida não se move", inside.X == 100 && inside.Y == 20);
+        var right = TzIsland.Placement.Clamp(main, 1900, 20, 150, 36);
+        Check("borda direita encosta na área", right.X == 1920 - 150);
+        var bottom = TzIsland.Placement.Clamp(main, 100, 1070, 150, 36);
+        Check("borda de baixo encosta na área", bottom.Y == 1080 - 36);
+        var off = TzIsland.Placement.Clamp(main, -400, -90, 150, 36);
+        Check("fora de cima/esquerda volta para o canto", off.X == 0 && off.Y == 0);
+        var huge = TzIsland.Placement.Clamp(new System.Windows.Int32Rect(0, 0, 100, 50), 40, 40, 200, 120);
+        Check("ilha maior que a tela encosta no canto", huge.X == 0 && huge.Y == 0);
+        var left = new System.Windows.Int32Rect(-1920, 0, 1920, 1080);
+        var second = TzIsland.Placement.Clamp(left, -1900, 10, 150, 36);
+        Check("monitor à esquerda aceita coordenada negativa", second.X == -1900);
+
+        var screens = new[] { main, left };
+        Check("ponto no monitor secundário conta como visível", TzIsland.Placement.OnAnyScreen(screens, -100, 40));
+        Check("monitor desconectado não conta", !TzIsland.Placement.OnAnyScreen(screens, 5000, 40));
+        Check("borda direita já está fora", !TzIsland.Placement.OnAnyScreen(screens, 1920, 40));
+        Check("sem monitores, nada está visível", !TzIsland.Placement.OnAnyScreen(Array.Empty<System.Windows.Int32Rect>(), 10, 10));
+
+        Check("notch a 3 px do topo cola no topo", TzIsland.Placement.NotchTopSnap(0, 3, 12) == -3);
+        Check("notch já encostado não anda", TzIsland.Placement.NotchTopSnap(0, 0, 12) == 0);
+        Check("notch longe do topo fica onde está", TzIsland.Placement.NotchTopSnap(0, 40, 12) == 0);
+        Check("notch acima do topo não desce", TzIsland.Placement.NotchTopSnap(0, -5, 12) == 0);
+        Check("segundo monitor usa o topo dele", TzIsland.Placement.NotchTopSnap(-1080, -1078, 12) == -2);
+        Check("sem folga, nada cola", TzIsland.Placement.NotchTopSnap(0, 1, 0) == 0);
     }
 }
