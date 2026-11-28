@@ -10,6 +10,8 @@ public sealed class MediaService
     GlobalSystemMediaTransportControlsSessionManager? _mgr;
     GlobalSystemMediaTransportControlsSession? _s;
     readonly List<GlobalSystemMediaTransportControlsSession> _attached = new();
+    int _gen;   // geração do refresh: um pedido mais novo descarta o resultado atrasado do anterior
+    DateTime _okAt;   // último refresh bem-sucedido: detecta SMTC travado
 
     public string Title = "", Artist = "", Album = "", App = "";
     public BitmapImage? Cover;
@@ -32,17 +34,32 @@ public sealed class MediaService
 
     static Dispatcher Ui => Application.Current.Dispatcher;
 
+    public MediaService() => Health.Track("media", "Mídia (SMTC)",
+        enabled: () => Settings.Current.IsOn("media"), broken: Broken, restart: () => StartAsync());
+
+    /// <summary>Sem gerenciador = SMTC indisponível; tocando e sem refresh há 3 min = travado.</summary>
+    bool Broken() => _mgr == null || (Playing && DateTime.Now - _okAt > TimeSpan.FromMinutes(3));
+
     public async Task StartAsync()
     {
         try
         {
-            _mgr = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
-            _mgr.CurrentSessionChanged += (_, _) => Ui.InvokeAsync(Attach);
-            _mgr.SessionsChanged += (_, _) => Ui.InvokeAsync(Attach);
+            var mgr = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+            // O gerenciador do SMTC é um singleton do processo: reiniciar não pode empilhar handlers no mesmo objeto.
+            if (!ReferenceEquals(mgr, _mgr))
+            {
+                if (_mgr != null) { _mgr.CurrentSessionChanged -= OnManagerSession; _mgr.SessionsChanged -= OnManagerSessions; }
+                mgr.CurrentSessionChanged += OnManagerSession;
+                mgr.SessionsChanged += OnManagerSessions;
+                _mgr = mgr;
+            }
             Attach();
         }
-        catch (Exception e) { Log.Write(e); }
+        catch (Exception e) { Log.Write(e); Health.Fail("media", e.Message); }
     }
+
+    void OnManagerSession(GlobalSystemMediaTransportControlsSessionManager m, CurrentSessionChangedEventArgs a) => _ = Ui.InvokeAsync(Attach);
+    void OnManagerSessions(GlobalSystemMediaTransportControlsSessionManager m, SessionsChangedEventArgs a) => _ = Ui.InvokeAsync(Attach);
 
     /// <summary>
     /// O Windows tem UMA "sessão atual", mas navegadores (YouTube) e players convivem: se o Spotify estiver aberto/pausado,
@@ -87,21 +104,25 @@ public sealed class MediaService
 
     async Task RefreshAsync()
     {
+        int gen = ++_gen;
         var s = _s;
         HasSession = s != null;
         if (s == null)
         {
             Title = Artist = Album = App = ""; Cover = null; Playing = false; Accent = Colors.White;
+            _okAt = DateTime.Now; Health.Ok("media");   // "sem sessão" é um estado válido, não uma falha
             Changed?.Invoke();
             return;
         }
         try
         {
             var p = await s.TryGetMediaPropertiesAsync();
+            var cover = await LoadAsync(p.Thumbnail);
+            if (gen != _gen) return;        // pedido mais novo já partiu: não mistura capa nova com título velho
             Title = p.Title ?? ""; Artist = p.Artist ?? ""; Album = p.AlbumTitle ?? "";
             App = Friendly(s.SourceAppUserModelId);
-            Cover = await LoadAsync(p.Thumbnail);
-            Accent = Settings.Current.DynamicCoverColor && Cover != null ? CoverColor.Dominant(Cover) : Colors.White;
+            Cover = cover;
+            Accent = Settings.Current.DynamicCoverColor && cover != null ? CoverColor.Dominant(cover) : Colors.White;
             var info = s.GetPlaybackInfo();
             Playing = info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
             Shuffle = info.IsShuffleActive ?? false;
@@ -109,8 +130,9 @@ public sealed class MediaService
             var c = info.Controls;
             CanShuffle = c.IsShuffleEnabled; CanRepeat = c.IsRepeatEnabled;
             CanPrev = c.IsPreviousEnabled; CanNext = c.IsNextEnabled;
+            _okAt = DateTime.Now; Health.Ok("media");
         }
-        catch (Exception e) { Log.Write(e); }
+        catch (Exception e) { Log.Write(e); Health.Fail("media", e.Message); }   // nada foi escrito: o Changed abaixo só repinta o estado atual
         Changed?.Invoke();
     }
 
@@ -129,7 +151,7 @@ public sealed class MediaService
         {
             using var rs = await r.OpenReadAsync();
             using var st = rs.AsStreamForRead();
-            var ms = new MemoryStream();
+            using var ms = new MemoryStream();   // OnLoad já decodificou: o buffer pode ser liberado ao sair
             await st.CopyToAsync(ms);
             ms.Position = 0;
             var b = new BitmapImage();

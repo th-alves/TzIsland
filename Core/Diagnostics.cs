@@ -67,6 +67,12 @@ public static class Diagnostics
         sb.AppendLine(MotionStats.Line());
         sb.AppendLine(Perf.Line());
         sb.AppendLine($"tracks ativas {MotionEngine.ActiveCount}" + (Eco.Active ? $" · economia ligada ({Eco.Reason})" : ""));
+        if (Health.All.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("— serviços —");
+            foreach (var w in Health.All) sb.AppendLine(w.Summary(DateTime.Now));
+        }
         sb.AppendLine();
         sb.AppendLine("— erros agrupados —");
         var top = Top(10);

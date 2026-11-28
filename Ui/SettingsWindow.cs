@@ -341,6 +341,14 @@ public sealed class SettingsWindow : Window
             perf.TextWrapping = TextWrapping.Wrap;
             perf.Margin = new Thickness(0, 4, 0, 0);
             box.Children.Add(perf);
+            // Serviços: um serviço pode parar sem lançar exceção — aqui aparece o último sinal de vida.
+            foreach (var w in Health.All)
+            {
+                var state = K.T(w.Summary(DateTime.Now), 11.5, w.Broken ? K.Red : K.Dim);
+                state.TextWrapping = TextWrapping.Wrap;
+                state.Margin = new Thickness(0, 4, 0, 0);
+                box.Children.Add(state);
+            }
             var top = Diagnostics.Top(6);
             if (top.Count == 0) box.Children.Add(K.T("Nenhum erro registrado nesta sessão.", 11.5, K.Dim).M(0, 4, 0, 0));
             foreach (var (sig, n) in top)

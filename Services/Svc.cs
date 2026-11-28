@@ -43,10 +43,12 @@ public static class Svc
         if (s.IsOn("media")) _ = Media.StartAsync();
         if (s.IsOn("inbox")) _ = WinNotifs.StartAsync();
         if (s.IsOn("ai")) Agents.Start();
+        Health.Start();   // vigia: 1 passo por minuto, reinicia só quem sabe se reiniciar
     }
 
     public static async Task StopAsync()
     {
+        Health.Stop();
         try { Ambience.Shutdown(); await Camera.StopAsync(); await Dictation.StopAsync(); } catch { }
     }
 }

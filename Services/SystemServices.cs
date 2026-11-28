@@ -144,53 +144,62 @@ public sealed class BrightnessService
 {
     public List<DisplayDevice> Devices { get; private set; } = new();
     readonly List<Native.PHYSICAL_MONITOR[]> _handles = new();
+    readonly SemaphoreSlim _gate = new(1, 1);
 
+    /// <summary>
+    /// Relê os monitores. Serializado: a página de sistema e o painel podem chamar ao mesmo tempo, e as
+    /// duas varreduras mexiam nos mesmos handles de DDC/CI — um DestroyPhysicalMonitors podia rodar
+    /// enquanto a outra ainda lia os monitores da lista.
+    /// </summary>
     public async Task RefreshAsync()
     {
-        var list = await Task.Run(() =>
+        await _gate.WaitAsync();
+        try { Devices = await Task.Run(ScanDevices); }
+        finally { _gate.Release(); }
+    }
+
+    List<DisplayDevice> ScanDevices()
+    {
+        var l = new List<DisplayDevice>();
+        foreach (var h in _handles) { try { Native.DestroyPhysicalMonitors((uint)h.Length, h); } catch { } }
+        _handles.Clear();
+        try
         {
-            var l = new List<DisplayDevice>();
-            foreach (var h in _handles) { try { Native.DestroyPhysicalMonitors((uint)h.Length, h); } catch { } }
-            _handles.Clear();
+            using var s = new ManagementObjectSearcher(@"root\WMI", "SELECT CurrentBrightness FROM WmiMonitorBrightness");
+            foreach (ManagementObject o in s.Get())
+            {
+                l.Add(new DisplayDevice { Name = "Tela interna", IsInternal = true, Min = 0, Max = 100, Cur = Convert.ToUInt32(o["CurrentBrightness"]) });
+                break;
+            }
+        }
+        catch { /* sem painel interno controlável */ }
+
+        var mons = new List<IntPtr>();
+        Native.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (h, _, _, _) => { mons.Add(h); return true; }, IntPtr.Zero);
+        foreach (var hm in mons)
+        {
             try
             {
-                using var s = new ManagementObjectSearcher(@"root\WMI", "SELECT CurrentBrightness FROM WmiMonitorBrightness");
-                foreach (ManagementObject o in s.Get())
+                if (!Native.GetNumberOfPhysicalMonitorsFromHMONITOR(hm, out uint n) || n == 0) continue;
+                var arr = new Native.PHYSICAL_MONITOR[n];
+                if (!Native.GetPhysicalMonitorsFromHMONITOR(hm, n, arr)) continue;
+                _handles.Add(arr);
+                foreach (var pm in arr)
                 {
-                    l.Add(new DisplayDevice { Name = "Tela interna", IsInternal = true, Min = 0, Max = 100, Cur = Convert.ToUInt32(o["CurrentBrightness"]) });
-                    break;
-                }
-            }
-            catch { /* sem painel interno controlável */ }
-
-            var mons = new List<IntPtr>();
-            Native.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (h, _, _, _) => { mons.Add(h); return true; }, IntPtr.Zero);
-            foreach (var hm in mons)
-            {
-                try
-                {
-                    if (!Native.GetNumberOfPhysicalMonitorsFromHMONITOR(hm, out uint n) || n == 0) continue;
-                    var arr = new Native.PHYSICAL_MONITOR[n];
-                    if (!Native.GetPhysicalMonitorsFromHMONITOR(hm, n, arr)) continue;
-                    _handles.Add(arr);
-                    foreach (var pm in arr)
+                    if (!Native.GetMonitorBrightness(pm.hPhysicalMonitor, out uint mn, out uint cur, out uint mx)) continue;
+                    var d = new DisplayDevice
                     {
-                        if (!Native.GetMonitorBrightness(pm.hPhysicalMonitor, out uint mn, out uint cur, out uint mx)) continue;
-                        var d = new DisplayDevice
-                        {
-                            Name = string.IsNullOrWhiteSpace(pm.szPhysicalMonitorDescription) ? "Monitor externo" : pm.szPhysicalMonitorDescription,
-                            Handle = pm.hPhysicalMonitor, Min = mn, Max = mx, Cur = cur
-                        };
-                        if (Native.GetMonitorContrast(pm.hPhysicalMonitor, out uint cmn, out uint ccur, out uint cmx))
-                        { d.HasContrast = true; d.CMin = cmn; d.CCur = ccur; d.CMax = cmx; }
-                        l.Add(d);
-                    }
+                        Name = string.IsNullOrWhiteSpace(pm.szPhysicalMonitorDescription) ? "Monitor externo" : pm.szPhysicalMonitorDescription,
+                        Handle = pm.hPhysicalMonitor, Min = mn, Max = mx, Cur = cur
+                    };
+                    if (Native.GetMonitorContrast(pm.hPhysicalMonitor, out uint cmn, out uint ccur, out uint cmx))
+                    { d.HasContrast = true; d.CMin = cmn; d.CCur = ccur; d.CMax = cmx; }
+                    l.Add(d);
                 }
-                catch (Exception e) { Log.Write(e); }
             }
-            return l;
-        });
-        Devices = list;
+            catch (Exception e) { Log.Write(e); }
+        }
+        return l;
     }
 
     public void SetBrightness(DisplayDevice d, uint v)
@@ -229,6 +238,9 @@ public sealed class BluetoothService
     Radio? _radio;
     // Bateria via GATT (BLE) é cara de ler: guarda por 2 minutos por aparelho.
     readonly Dictionary<string, (int? pct, DateTime at)> _gattCache = new();
+    bool _radioFailed;   // acesso ao rádio negado: o supervisor tenta de novo com espera crescente
+
+    public BluetoothService() => Health.Track("bluetooth", "Bluetooth", broken: () => _radioFailed, restart: () => RefreshAsync());
 
     public async Task<bool> SetAsync(bool on)
     {
@@ -251,8 +263,9 @@ public sealed class BluetoothService
             var radios = await Radio.GetRadiosAsync();
             var bt = radios.FirstOrDefault(r => r.Kind == RadioKind.Bluetooth);
             _radio = bt; RadioOn = bt == null ? null : bt.State == RadioState.On;
+            _radioFailed = false;
         }
-        catch { RadioOn = null; }
+        catch (Exception e) { Log.Write(e); Health.Fail("bluetooth", e.Message); _radioFailed = true; RadioOn = null; }
 
         // 1) Bateria por "container": o Windows publica a % (Hands-Free/AVRCP/HID) num nó filho do aparelho,
         //    não no nó Bluetooth em si. Junta tudo que tem a propriedade, indexado pelo ContainerId.
@@ -322,6 +335,7 @@ public sealed class BluetoothService
         catch (Exception e) { Log.Write(e); }
 
         Devices = list;
+        Health.Ok("bluetooth");
     }
 
     static int? ReadBat(DeviceInformation i, Dictionary<Guid, int> byContainer)

@@ -53,7 +53,7 @@ public sealed class MixerService
         }
         catch (Exception e)
         {
-            _dev = null; _devId = ""; DeviceName = ""; Apps = Array.Empty<MixerApp>();
+            _dev = null; _devId = ""; DeviceName = ""; DropApps();
             if (!_logged) { Log.Write(e); _logged = true; }
             if (devices) RefreshDevices();
             return;
@@ -99,10 +99,23 @@ public sealed class MixerService
         }
         catch (Exception e) { if (!_logged) { Log.Write(e); _logged = true; } }
 
+        DropApps();                                                                                        // libera as sessões COM da varredura anterior
         foreach (var pid in _procs.Keys.Where(p => !seenPids.Contains(p)).ToList()) _procs.Remove(pid);   // PIDs são reutilizados
         // Ordem estável (a ordem em que cada app apareceu), para a lista não pular enquanto você mexe; sons do sistema no fim.
         Apps = groups.Values.OrderBy(a => a.IsSystem).ThenBy(a => _firstSeen[a.Key]).ToList();
         if (devices) RefreshDevices();
+    }
+
+    /// <summary>
+    /// Cada MixerApp guarda AudioSessionControl (wrapper COM). Largar a lista antiga sem liberar deixa
+    /// os objetos vivos até o GC — e com a página do mixer aberta isso acontece a cada 1,5 s.
+    /// </summary>
+    void DropApps()
+    {
+        foreach (var a in Apps)
+            foreach (var s in a.Sessions)
+                try { (s as IDisposable)?.Dispose(); } catch { }
+        Apps = Array.Empty<MixerApp>();
     }
 
     void RefreshDevices()

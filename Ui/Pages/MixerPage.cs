@@ -126,7 +126,8 @@ public sealed class MixerPage : PageBase
     readonly Button _masterMute;
     readonly Border _masterMuteIcon = new();
     readonly UIElement _empty;
-    readonly DispatcherTimer _meter = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    // 20 Hz lia o medidor COM de cada app 20 vezes por segundo; a 10 Hz a barra ainda parece contínua
+    readonly DispatcherTimer _meter = new() { Interval = TimeSpan.FromMilliseconds(100) };
     readonly DispatcherTimer _scan = new() { Interval = TimeSpan.FromMilliseconds(1500) };
     int _scanTicks;
 
