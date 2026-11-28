@@ -59,6 +59,8 @@ public class AppSettings
     // Padrão novo: só clique. O hover estava abrindo a ilha mesmo com "clicar" ligado e atrapalhava os gestos da ilha recolhida.
     public bool ExpandOnHover { get; set; } = false;
     public bool ExpandOnClick { get; set; } = true;
+    /// <summary>Cartão de boas-vindas do Início: some para sempre depois do primeiro "Entendi".</summary>
+    public bool WelcomeDone { get; set; }
     /// <summary>Versão do arquivo de configurações (usada para migrar valores antigos uma única vez).</summary>
     public int SettingsVersion { get; set; }
 
@@ -217,6 +219,16 @@ public static class Settings
             Current.SettingsVersion = 1;
             Save();
         }
+        // Posição livre que não existe mais (monitor desconectado, coordenada fora da tela): a janela ficaria
+        // viva e invisível, e a bandeja pode estar oculta. Volta para o topo antes de qualquer layout.
+        try
+        {
+            var screens = System.Windows.Forms.Screen.AllScreens
+                .Select(s => new System.Windows.Int32Rect(s.Bounds.X, s.Bounds.Y, s.Bounds.Width, s.Bounds.Height)).ToList();
+            if (!Placement.OnAnyScreen(screens, Current.CustomX, Current.CustomY)) Current.Anchor = IslandAnchor.TopCenter;
+            Current.Monitor = Math.Clamp(Current.Monitor, 0, Math.Max(0, screens.Count - 1));
+        }
+        catch (Exception e) { Log.Write(e); }
         // Itens que ainda não existem na ordem salva entram no fim, na ordem padrão (módulos novos aparecem para todo mundo).
         var known = Current.NavOrder.Where(id => Modules.All.Any(m => m.Id == id)).Distinct().ToList();
         known.AddRange(Modules.All.Select(m => m.Id).Where(id => !known.Contains(id)));
@@ -261,9 +273,16 @@ public static class Settings
 
     public static void WipeData()
     {
-        foreach (var n in new[] { "notes", "tasks", "events", "tray", "clipboard", "clipboard.bin" })
+        // O cofre dos fixados e os PNGs não são arquivos .json: antes o nome era montado como
+        // "clipboard.bin" + ".json", então o arquivo real nunca era apagado e o "apagar dados"
+        // deixava o cofre DPAPI e as imagens em clips\ no disco.
+        try { File.Delete(Path.Combine(DataDir, "clipboard.bin")); } catch { }
+        try { var clips = Path.Combine(DataDir, "clips"); if (Directory.Exists(clips)) Directory.Delete(clips, true); } catch { }
+        // Sem limpar a memória, o próximo fixar/desafixar regravaria o cofre com os itens antigos.
+        try { Svc.Clipboard.Items.Clear(); } catch { }
+        foreach (var n in new[] { "notes.json", "tasks.json", "events.json", "tray.json", "water.json", "clipboard.json" })
         {
-            try { File.Delete(Path.Combine(DataDir, n + ".json")); } catch { }
+            try { File.Delete(Path.Combine(DataDir, n)); } catch { }
         }
     }
 }
@@ -516,8 +535,10 @@ public static class Hub
             // ---- Controle local (scripts, AutoHotkey, Stream Deck, atalhos do Windows)
             case "timer":
             {
-                int mins = (int)Math.Round((m.Value ?? 25) / 60.0);
-                Svc.Focus.TimerSet(mins, (int)Math.Round((m.Value ?? 0) % 60));
+                // m.Value chega em SEGUNDOS da CLI (--timer 90s = 1:30). Dividir e arredondar perdia a parte
+                // certa: 90 s viravam 2:30 e 45 s viravam 1:45. O total é decomposto em minutos + segundos.
+                int total = (int)Math.Round(m.Value ?? 1500);
+                Svc.Focus.TimerSet(total / 60, total % 60);
                 if (m.Mode is null or "start") Svc.Focus.Timer.Start();
                 else if (m.Mode == "pause") Svc.Focus.Timer.Pause();
                 else if (m.Mode == "stop") Svc.Focus.TimerReset();

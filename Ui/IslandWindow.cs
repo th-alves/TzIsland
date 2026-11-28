@@ -235,12 +235,22 @@ public sealed class IslandWindow : Window
     bool _wasHovered;
     DateTime _activity = DateTime.Now;
     Point _downPos; bool _mouseDown;
+    bool _moving;                 // dentro de DragMove(): quem manda na posição é o mouse, não o Place()
     bool _noExpand;
 
     static AppSettings S => Settings.Current;
     bool Floating => S.Style == IslandStyle.Floating;
     double Ear => Floating ? 0 : 11;
     double MiniEar => Floating ? 0 : Math.Min(11, S.CollapsedHeight * 0.3);
+
+    // Inscrições em eventos de vida longa (SystemEvents, Settings, Hub, serviços): guardadas em campos
+    // para poderem ser removidas no OnClosed. Com lambda inline não havia como desinscrever, então os
+    // eventos estáticos seguravam a janela fechada e cada nova ilha acumulava tratadores.
+    Microsoft.Win32.PowerModeChangedEventHandler _onPower;
+    Microsoft.Win32.SessionSwitchEventHandler _onSession;
+    EventHandler _onDisplay;
+    Action _onEco, _onPreview, _onRefresh;
+    System.Collections.Specialized.NotifyCollectionChangedEventHandler _onInbox;
 
     public IslandWindow()
     {
@@ -275,22 +285,28 @@ public sealed class IslandWindow : Window
         Loaded += (_, _) => { Place(); SetState(St.Collapsed, true); RefreshMini(); };
         // Energia: janela oculta, máquina dormindo ou sessão bloqueada = nenhum quadro de animação.
         IsVisibleChanged += (_, _) => { SyncMotionPause(); if (IsVisible) RefreshMini(); };
-        Microsoft.Win32.SystemEvents.PowerModeChanged += (_, e) =>
-            Dispatcher.InvokeAsync(() => SetAsleep(e.Mode == Microsoft.Win32.PowerModes.Suspend));
-        Microsoft.Win32.SystemEvents.SessionSwitch += (_, e) => Dispatcher.InvokeAsync(() => SetAsleep(
+        Microsoft.Win32.PowerModeChangedEventHandler onPower =
+            (_, e) => Dispatcher.InvokeAsync(() => SetAsleep(e.Mode == Microsoft.Win32.PowerModes.Suspend));
+        Microsoft.Win32.SessionSwitchEventHandler onSession = (_, e) => Dispatcher.InvokeAsync(() => SetAsleep(
             e.Reason is Microsoft.Win32.SessionSwitchReason.SessionLock
                 or Microsoft.Win32.SessionSwitchReason.ConsoleDisconnect
                 or Microsoft.Win32.SessionSwitchReason.RemoteDisconnect));
+        _onPower = onPower; _onSession = onSession;
+        Microsoft.Win32.SystemEvents.PowerModeChanged += onPower;
+        Microsoft.Win32.SystemEvents.SessionSwitch += onSession;
         // Teclado: Esc fecha, Ctrl+K abre a paleta, Tab/setas trocam de página na barra lateral.
         PreviewKeyDown += (_, e) => OnWindowKey(e);
-        Eco.Changed += () => Dispatcher.InvokeAsync(ApplyEco);
+        Action onEco = () => Dispatcher.InvokeAsync(ApplyEco); _onEco = onEco; Eco.Changed += onEco;
         Settings.ChangedKind += OnSettingsChanged;
-        Settings.PreviewAnimation += () => Dispatcher.InvokeAsync(PreviewAnim, DispatcherPriority.Background);
+        Action onPreview = () => Dispatcher.InvokeAsync(PreviewAnim, DispatcherPriority.Background);
+        _onPreview = onPreview; Settings.PreviewAnimation += onPreview;
         Hub.Banner += ShowBanner;
-        Hub.Inbox.CollectionChanged += (_, _) => UpdateBadge();
+        System.Collections.Specialized.NotifyCollectionChangedEventHandler onInbox = (_, _) => UpdateBadge();
+        _onInbox = onInbox; Hub.Inbox.CollectionChanged += onInbox;
         Svc.Media.Changed += RefreshMini; Svc.Battery.Changed += RefreshMini; Svc.Audio.MicChanged += RefreshMini;
         Svc.Focus.Tick += RefreshMini; Svc.Agents.Changed += RefreshMini; Svc.Camera.StateChanged += RefreshMini;
-        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.InvokeAsync(Place);
+        EventHandler onDisplay = (_, _) => Dispatcher.InvokeAsync(Place); _onDisplay = onDisplay;
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += onDisplay;
 
         _hoverT.Tick += (_, _) => { _hoverT.Stop(); if (S.ExpandOnHover && CursorOnIsland()) Expand(); };
         _hereT.Tick += (_, _) => WatchCursor();
@@ -298,9 +314,8 @@ public sealed class IslandWindow : Window
         _bannerT.Tick += (_, _) => { _bannerT.Stop(); if (_st == St.Banner && !CursorOnIsland()) SetState(St.Collapsed); };
         _previewT.Tick += (_, _) => { _previewT.Stop(); if (_st == St.Expanded && !CursorOnIsland()) Collapse(); };
         _hudT.Tick += (_, _) => { _hudT.Stop(); FadeHud(false); };
-        Svc.Downloads.Changed += () => Dispatcher.InvokeAsync(RefreshMini);
-        Svc.Calendar.Changed += () => Dispatcher.InvokeAsync(RefreshMini);
-        Hub.HeldChanged += () => Dispatcher.InvokeAsync(RefreshMini);
+        Action onRefresh = () => Dispatcher.InvokeAsync(RefreshMini); _onRefresh = onRefresh;
+        Svc.Downloads.Changed += onRefresh; Svc.Calendar.Changed += onRefresh; Hub.HeldChanged += onRefresh;
         Svc.Media.Changed += ApplyAccent;
         _tickT.Tick += (_, _) => OnSlowTick();
         _tickT.Start();
@@ -590,6 +605,7 @@ public sealed class IslandWindow : Window
             else if (w.ToInt32() == 2) { OpenPage("dictation"); _ = Svc.Dictation.ToggleAsync(); }
             else if (w.ToInt32() == 3) ToggleStats();
             else if (w.ToInt32() == 4) TogglePalette();
+            else if (w.ToInt32() == 5) Recenter();
         }
         else if (msg == Native.WM_CLIPBOARDUPDATE) Svc.Clipboard.OnSystemUpdate();
         else if (msg == Native.WM_NCHITTEST)
@@ -656,7 +672,11 @@ public sealed class IslandWindow : Window
     {
         if (_hwnd == IntPtr.Zero) return;
         Native.UnregisterHotKey(_hwnd, 1); Native.UnregisterHotKey(_hwnd, 2); Native.UnregisterHotKey(_hwnd, 3);
+        Native.UnregisterHotKey(_hwnd, 5);
         Native.RegisterHotKey(_hwnd, 3, 0x0002 | 0x0004 | 0x4000, 0x4D);   // Ctrl+Shift+M: medidor de quadro
+        // Ctrl+Alt+Home: traz a ilha de volta. Fixo de propósito — é a saída de emergência de quem arrastou a ilha
+        // para um monitor que sumiu, e precisa existir mesmo com o ícone da bandeja oculto.
+        Native.RegisterHotKey(_hwnd, 5, 0x0002 | 0x0004 | 0x4000, 0x24);
         SyncPaletteHotkey();
         if (Native.TryParseHotkey(S.ToggleHotkey, out var m1, out var k1)) Native.RegisterHotKey(_hwnd, 1, m1 | 0x4000, k1);
         if (S.IsOn("dictation") && Native.TryParseHotkey(S.DictationHotkey, out var m2, out var k2)) Native.RegisterHotKey(_hwnd, 2, m2 | 0x4000, k2);
@@ -673,13 +693,28 @@ public sealed class IslandWindow : Window
         if (_st == St.Expanded) Native.RegisterHotKey(_hwnd, 4, 0x0002 | 0x4000, 0x4B);   // Ctrl+K
     }
 
-    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi) { base.OnDpiChanged(oldDpi, newDpi); Place(); }
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        // No meio de um arrasto quem posiciona a janela é o loop do Windows. Um Place() aqui a puxava de volta para
+        // a posição antiga (calculada com o DPI anterior) e o arrasto a trazia de novo, quadro a quadro, a cada
+        // troca de monitor — era o piscar até atravessar. Região e halo, que dependem do DPI, continuam atualizados.
+        if (_moving) { UpdateRegion(); SyncShadowWindow(true); return; }
+        Place();
+    }
 
     void Place()
     {
         if (_hwnd == IntPtr.Zero) return;
         var screens = System.Windows.Forms.Screen.AllScreens;
         var sc = screens[Math.Clamp(S.Monitor, 0, screens.Length - 1)];
+        if (S.Anchor == IslandAnchor.Custom)
+        {
+            // Na posição livre quem manda é a coordenada salva: S.Monitor pode ter ficado no monitor anterior e o
+            // encaixe era calculado na área errada (a ilha ficava uns pixels abaixo do topo do monitor em que está).
+            var name = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)S.CustomX, (int)S.CustomY)).DeviceName;
+            sc = Array.Find(screens, s => s.DeviceName == name) ?? sc;
+        }
         double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
         int wpx = (int)Math.Round(Width * dpi);
         int x, y = sc.Bounds.Top;
@@ -691,6 +726,10 @@ public sealed class IslandWindow : Window
             case IslandAnchor.Custom: x = (int)S.CustomX - wpx / 2; y = (int)S.CustomY; break;
             default: x = sc.Bounds.Left + (sc.Bounds.Width - wpx) / 2; break;
         }
+        // A janela é maior que a ilha (é o canvas do halo): encaixar a janela empurraria a ilha para o lado,
+        // então o que se encaixa na área de trabalho é o retângulo da ilha.
+        var (dx, dy) = FitIsland(x, y, dpi, sc.Bounds);
+        x += dx; y += dy;
         Native.SetWindowPos(_hwnd, IntPtr.Zero, x, y, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
         UpdateRegion();
         SyncShadowWindow(true);
@@ -702,9 +741,68 @@ public sealed class IslandWindow : Window
         S.Anchor = IslandAnchor.Custom;
         S.CustomX = (rc.Left + rc.Right) / 2.0; S.CustomY = rc.Top;
         var screens = System.Windows.Forms.Screen.AllScreens;
-        for (int i = 0; i < screens.Length; i++)
-            if (screens[i].Bounds.Contains((int)S.CustomX, rc.Top + 2)) { S.Monitor = i; break; }
+        // Screen.FromPoint devolve o monitor mais próximo mesmo com o topo acima da tela. O laço anterior
+        // procurava um monitor que CONTIVESSE o ponto e, sem achar, mantinha o anterior — soltar a ilha acima
+        // da borda de um monitor a encaixava com a área do outro.
+        var name = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)S.CustomX, rc.Top + 2)).DeviceName;
+        S.Monitor = Math.Max(0, Array.FindIndex(screens, s => s.DeviceName == name));
+        // Solta onde caiu, mas nunca grava uma posição sem volta (o Apply abaixo já reposiciona a janela).
+        var (dx, dy) = FitIsland(rc.Left, rc.Top, VisualTreeHelper.GetDpi(this).DpiScaleX, screens[S.Monitor].Bounds);
+        S.CustomX += dx; S.CustomY += dy;
         Settings.Apply();
+        // A notificação de DPI do Windows pode chegar depois do fim do arrasto: com o DPI antigo o encaixe acima
+        // mede a ilha menor do que ela é e sobram alguns pixels embaixo. Um posicionamento no turno seguinte já
+        // usa o DPI do monitor de destino (e não faz nada quando o DPI não mudou).
+        Dispatcher.InvokeAsync(Place, DispatcherPriority.Loaded);
+    }
+
+    /// <summary>
+    /// Quanto a janela precisa andar para a ilha caber na área de trabalho. Usa o tamanho de repouso (o das
+    /// configurações), não o da mola: o primeiro Place roda antes do primeiro quadro, com as molas ainda no
+    /// valor inicial de 200x34, e encaixava uma ilha de 150x36 como se fosse 50 px mais larga.
+    /// </summary>
+    (int dx, int dy) FitIsland(int x, int y, double dpi, System.Drawing.Rectangle area)
+    {
+        var (iw, ih) = IslandDip();
+        int il = (int)Math.Round((Width - iw) / 2 * dpi), it = (int)Math.Round(_island.Margin.Top * dpi);
+        var fit = Placement.Clamp(new System.Windows.Int32Rect(area.X, area.Y, area.Width, area.Height),
+            x + il, y + it, (int)Math.Round(iw * dpi), (int)Math.Round(ih * dpi));
+        // O Clássico cola o notch na borda de cima: uma fresta de poucos pixels (posição solta quase no topo, DPI de
+        // outro monitor) parece defeito. O Flutuante tem 10 DIPs de respiro por desenho e não entra nesse caso.
+        int snap = Floating ? 0 : Placement.NotchTopSnap(area.Y, fit.Y, (int)Math.Round(12 * dpi));
+        return (fit.X - (x + il), fit.Y - (y + it) + snap);
+    }
+
+    /// <summary>Tamanho em DIPs da ilha no estado atual. O banner tem largura de conteúdo, então usa a mola.</summary>
+    (double w, double h) IslandDip()
+    {
+        // O tamanho desenhado é a fonte exata: é ele que o recorte da janela usa, então encaixar por ele não deixa
+        // sobrar nem faltar pixel na borda da tela.
+        if (_island.ActualWidth > 1 && _island.ActualHeight > 1) return (_island.ActualWidth, _island.ActualHeight);
+        // Primeiro layout: ainda não há medida, então vale o repouso das configurações (as molas ainda estão no
+        // valor inicial de 200x34, 50 px mais largas que a ilha recolhida de verdade).
+        return _st switch
+        {
+            St.Expanded => (Math.Max(1, S.ExpandedWidth), Math.Max(1, S.ExpandedHeight)),
+            St.Collapsed => (Math.Max(1, S.CollapsedWidth), Math.Max(1, S.CollapsedHeight)),
+            _ => (Math.Max(1, _w.Value), Math.Max(1, _h.Value)),
+        };
+    }
+
+    /// <summary>
+    /// Traz a ilha de volta ao topo do monitor principal. Saída de emergência da posição livre: se o monitor
+    /// onde ela estava foi desconectado, a janela continua viva e fora da vista, e a bandeja pode estar oculta.
+    /// Fica no menu da bandeja e em Ctrl+Alt+Home.
+    /// </summary>
+    public void Recenter()
+    {
+        S.Anchor = IslandAnchor.TopCenter;
+        // CustomX/CustomY ficam guardados: voltar para "Livre" devolve a ilha ao último lugar onde ela estava
+        // (e o encaixe do Place impede que essa lembrança leve a janela para fora da tela).
+        try { S.Monitor = Math.Max(0, Array.FindIndex(System.Windows.Forms.Screen.AllScreens, s => s.Primary)); }
+        catch (Exception e) { Log.Write(e); S.Monitor = 0; }
+        Settings.Apply(SettingsChange.Layout);
+        // O Apply(Layout) já passa por OnSettingsChanged, que reposiciona a janela (e o halo).
     }
 
     // A janela PRECISA ser recortada por SetWindowRgn. HTTRANSPARENT no WM_NCHITTEST só repassa o clique para
@@ -772,31 +870,10 @@ public sealed class IslandWindow : Window
     /// </summary>
     IntPtr BuildHitRgn(double dpi, double w, double h, double left, double top)
     {
-        int x = (int)Math.Round(left * dpi), y = (int)Math.Round(top * dpi);
-        int pw = Math.Max(1, (int)Math.Round(w * dpi)), ph = Math.Max(1, (int)Math.Round(h * dpi));
-        List<Int32Rect> rects;
-        if (Floating)
-        {
-            int radius = (int)Math.Round(Math.Clamp(_r.Value, 0, Math.Min(w, h) / 2) * dpi);
-            rects = HitRegion.Rectangles(x, y, pw, ph, radius);
-        }
-        else
-        {
-            // Clássico: a região segue o notch de verdade (ombros côncavos), não uma caixa arredondada. Antes a
-            // região tinha `ear` px a mais de cada lado durante toda a altura e capturava o clique das abas do
-            // navegador que passam ao lado da ilha.
-            double ear = Math.Min(11, Math.Max(0, h * 0.3));
-            double bottom = Math.Clamp(_r.Value, 0, Math.Max(0, Math.Min((w - 2 * ear) / 2, h - ear)));
-            rects = HitRegion.Notch(x, y, pw, ph, (int)Math.Round(ear * dpi), (int)Math.Round(bottom * dpi));
-        }
-
-        // 2 px: 1 cobre o degradê antialiasado (que ocupa 1 px) e o outro absorve o meio-pixel de erro do
-        // arredondamento da origem — com DPI ≠ 100% a ilha cai no meio do pixel. Medido: com 1 px ainda
-        // escapavam pixels desenhados (alfa até 219 no Clássico a 200%); com 2 px, nenhum.
-        rects = HitRegion.Grow(rects, 2);
-
+        // A silhueta do modo (notch no Clássico, caixa arredondada no Flutuante) e a folga que devolve o degradê
+        // da borda saem do HitRegion.Island: é a mesma chamada que o teste de cobertura confere pixel a pixel.
         IntPtr region = Native.CreateRectRgn(0, 0, 0, 0);            // região vazia (vira dona da memória do sistema)
-        foreach (var rc in rects)
+        foreach (var rc in HitRegion.Island(Floating, dpi, w, h, left, top, _r.Value))
         {
             IntPtr part = Native.CreateRectRgn(rc.X, rc.Y, rc.X + rc.Width, rc.Y + rc.Height);
             Native.CombineRgn(region, region, part, Native.RGN_OR);
@@ -1748,7 +1825,7 @@ public sealed class IslandWindow : Window
         // Mola pode ultrapassar zero no fechamento rápido: geometria nunca recebe valor negativo
         // (Math.Clamp(x, 0, negativo) lançava ArgumentException e abortava o resto do quadro).
         double w = Math.Max(1, _w.Value), h = Math.Max(1, _h.Value);
-        double rb = Math.Clamp(_r.Value, 0, Math.Min(w, h) / 2);
+        double rb = HitRegion.Radius(_r.Value, w, h);
         _island.Width = w; _island.Height = h;
         if (Floating)
         {
@@ -1761,8 +1838,8 @@ public sealed class IslandWindow : Window
         else
         {
             // Clássico: topo reto colado na borda da tela, ombros côncavos e base arredondada (silhueta de notch).
-            double ear = Math.Min(11, Math.Max(0, h * 0.3));
-            var (fill, line) = NotchGeo.Make(w, h, ear, rb);
+            double ear = HitRegion.Ear(h);
+            var (fill, line) = NotchGeo.Make(w, h, ear, HitRegion.NotchBottom(_r.Value, w, h, ear));
             _island.Clip = fill; _outline.Data = line;
         }
         _mini.Opacity = Math.Clamp(_miniO.Value, 0, 1);
@@ -1932,7 +2009,8 @@ public sealed class IslandWindow : Window
         if (!_mouseDown || e.LeftButton != MouseButtonState.Pressed || !S.AllowDrag) return;
         if ((e.GetPosition(this) - _downPos).Length < 7) return;
         _mouseDown = false;
-        try { DragMove(); } catch { }
+        _moving = true;
+        try { DragMove(); } catch { } finally { _moving = false; }
         SaveDraggedPosition();
     }
 
@@ -2414,7 +2492,31 @@ public sealed class IslandWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        if (_hwnd != IntPtr.Zero) { Native.UnregisterHotKey(_hwnd, 1); Native.UnregisterHotKey(_hwnd, 2); try { Native.RemoveClipboardFormatListener(_hwnd); } catch { } }
+        // SystemEvents, Settings, Hub e os serviços vivem mais que a janela: sem remover a inscrição eles
+        // seguram esta instância viva e, numa segunda ilha, os dois tratadores respondem ao mesmo evento.
+        try
+        {
+            Microsoft.Win32.SystemEvents.PowerModeChanged -= _onPower;
+            Microsoft.Win32.SystemEvents.SessionSwitch -= _onSession;
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= _onDisplay;
+            Settings.ChangedKind -= OnSettingsChanged;
+            Settings.PreviewAnimation -= _onPreview;
+            Hub.Banner -= ShowBanner;
+            Hub.Inbox.CollectionChanged -= _onInbox;
+            Hub.HeldChanged -= _onRefresh;
+            Eco.Changed -= _onEco;
+            Svc.Media.Changed -= RefreshMini; Svc.Media.Changed -= ApplyAccent;
+            Svc.Battery.Changed -= RefreshMini; Svc.Audio.MicChanged -= RefreshMini; Svc.Camera.StateChanged -= RefreshMini;
+            Svc.Focus.Tick -= RefreshMini; Svc.Agents.Changed -= RefreshMini;
+            Svc.Downloads.Changed -= _onRefresh; Svc.Calendar.Changed -= _onRefresh;
+        }
+        catch (Exception ex) { Log.Write(ex); }
+        _tickT.Stop();
+        if (_hwnd != IntPtr.Zero)
+        {
+            for (int id = 1; id <= 4; id++) Native.UnregisterHotKey(_hwnd, id);   // 1/2 atalhos, 3 medidor, 4 paleta
+            try { Native.RemoveClipboardFormatListener(_hwnd); } catch { }
+        }
         try { _shadowWin?.Close(); } catch { }
         _shadowWin = null;
         base.OnClosed(e);
