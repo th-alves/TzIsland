@@ -238,6 +238,14 @@ public sealed class IslandWindow : Window
     bool _moving;                 // dentro de DragMove(): quem manda na posição é o mouse, não o Place()
     bool _noExpand;
 
+    /// <summary>
+    /// Render offscreen (--shot/--matrix): a janela existe só para o WPF medir e desenhar em
+    /// RenderTargetBitmap. Fica fora da tela, sem Place(), sem atalhos globais, sem halo e sem
+    /// captura de tela — assim a matriz de DPI roda sem abrir nada no desktop do usuário e pode
+    /// ser executada no CI. Definir ANTES de Show().
+    /// </summary>
+    public bool RenderOnly;
+
     static AppSettings S => Settings.Current;
     bool Floating => S.Style == IslandStyle.Floating;
     double Ear => Floating ? 0 : 11;
@@ -282,7 +290,7 @@ public sealed class IslandWindow : Window
         _dwellT.Tick += (_, _) => OnDwell();
         _scrollT.Tick += (_, _) => OnAutoScroll();
         SourceInitialized += OnSourceInit;
-        Loaded += (_, _) => { Place(); SetState(St.Collapsed, true); RefreshMini(); };
+        Loaded += (_, _) => { if (!RenderOnly) Place(); SetState(St.Collapsed, true); RefreshMini(); };
         // Energia: janela oculta, máquina dormindo ou sessão bloqueada = nenhum quadro de animação.
         IsVisibleChanged += (_, _) => { SyncMotionPause(); if (IsVisible) RefreshMini(); };
         Microsoft.Win32.PowerModeChangedEventHandler onPower =
@@ -512,6 +520,9 @@ public sealed class IslandWindow : Window
         Native.DwmExtendFrameIntoClientArea(_hwnd, ref m);
         SuppressFrame();
         _src?.AddHook(WndProc);
+        // Render offscreen: nada de atalho global, bandeja de clipboard ou halo — o armazenamento de render
+        // não pode roubar Ctrl+Alt+Home do usuário nem abrir uma segunda janela por caso da matriz.
+        if (RenderOnly) return;
         RegisterHotkeys();
         try { Native.AddClipboardFormatListener(_hwnd); } catch (Exception clipErr) { Log.Write(clipErr); }
         EnsureShadowWindow();
@@ -550,6 +561,10 @@ public sealed class IslandWindow : Window
     void SyncShadowWindow(bool force = false)
     {
         if (_shadowWin == null) return;
+        // Durante o arrasto o halo fica escondido. Quem move a janela é o loop do Windows, e o halo, sem quadro
+        // próprio para acompanhar, aparecia como um retângulo preto parado no lugar de onde a ilha saiu — só sumia
+        // ao soltar. Ele volta alinhado no fim do gesto (OnIslandMove chama com force).
+        if (_moving) { if (_shadowWin.IsVisible) _shadowWin.Hide(); return; }
         if (!(Floating && S.WindowShadow && IsVisible))
         {
             if (_shadowWin.IsVisible) _shadowWin.Hide();
@@ -705,7 +720,7 @@ public sealed class IslandWindow : Window
 
     void Place()
     {
-        if (_hwnd == IntPtr.Zero) return;
+        if (_hwnd == IntPtr.Zero || RenderOnly) return;   // offscreen: quem manda na posição é o Shot
         var screens = System.Windows.Forms.Screen.AllScreens;
         var sc = screens[Math.Clamp(S.Monitor, 0, screens.Length - 1)];
         if (S.Anchor == IslandAnchor.Custom)
@@ -715,7 +730,9 @@ public sealed class IslandWindow : Window
             var name = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)S.CustomX, (int)S.CustomY)).DeviceName;
             sc = Array.Find(screens, s => s.DeviceName == name) ?? sc;
         }
-        double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        // O DPI do monitor de DESTINO, não o da tela onde a janela ainda está: ao trocar de monitor a centralização
+        // usava a escala antiga e a ilha ficava descentralizada (o Windows só aplica o DPI novo depois do SetWindowPos).
+        double dpi = Native.ScaleFor(sc.Bounds) ?? VisualTreeHelper.GetDpi(this).DpiScaleX;
         int wpx = (int)Math.Round(Width * dpi);
         int x, y = sc.Bounds.Top;
         int pad = (int)(16 * dpi);
@@ -738,16 +755,34 @@ public sealed class IslandWindow : Window
     void SaveDraggedPosition()
     {
         if (_hwnd == IntPtr.Zero || !Native.GetWindowRect(_hwnd, out var rc)) return;
-        S.Anchor = IslandAnchor.Custom;
-        S.CustomX = (rc.Left + rc.Right) / 2.0; S.CustomY = rc.Top;
         var screens = System.Windows.Forms.Screen.AllScreens;
-        // Screen.FromPoint devolve o monitor mais próximo mesmo com o topo acima da tela. O laço anterior
-        // procurava um monitor que CONTIVESSE o ponto e, sem achar, mantinha o anterior — soltar a ilha acima
-        // da borda de um monitor a encaixava com a área do outro.
-        var name = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)S.CustomX, rc.Top + 2)).DeviceName;
-        S.Monitor = Math.Max(0, Array.FindIndex(screens, s => s.DeviceName == name));
+        S.Anchor = IslandAnchor.Custom;
+        // O monitor de destino é o que está sob o CURSOR, não o que ficou embaixo da janela: ao atravessar telas
+        // com DPI diferente o Windows reaplica a medida em DIPs no meio do arrasto e pode devolver a janela ao
+        // monitor de origem. Lendo só o retângulo da janela, a posição salva era a antiga e a ilha voltava para a
+        // tela de onde saiu — dava a impressão de que arrastar para o outro monitor não funcionava.
+        var cur = System.Windows.Forms.Cursor.Position;
+        var dest = System.Windows.Forms.Screen.FromPoint(cur);
+        var here = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((rc.Left + rc.Right) / 2, (rc.Top + rc.Bottom) / 2));
+        if (dest.DeviceName != here.DeviceName)
+        {
+            // O mesmo ponto da janela que estava sob o ponteiro, agora no DPI do monitor novo: a ilha cai onde o
+            // usuário soltou. Em fração da janela para o deslocamento não herdar a escala do monitor de origem.
+            double dpi = Native.ScaleFor(dest.Bounds) ?? VisualTreeHelper.GetDpi(this).DpiScaleX;
+            double wpx = Width * dpi, hpx = Height * dpi;
+            S.CustomX = cur.X - _downPos.X / Math.Max(1, Width) * wpx + wpx / 2;
+            S.CustomY = cur.Y - _downPos.Y / Math.Max(1, Height) * hpx;
+        }
+        else { S.CustomX = (rc.Left + rc.Right) / 2.0; S.CustomY = rc.Top; }
+        S.Monitor = Math.Max(0, Array.FindIndex(screens, s => s.DeviceName == dest.DeviceName));
+        // Modo livre: o tamanho vale para todos os monitores, então soltar a ilha numa tela menor é o único
+        // momento em que dá para corrigir — depois dela só voltando às Configurações. Reduz ao que cabe (nunca
+        // abaixo do mínimo do modo livre) e o Apply logo abaixo já salva e reposiciona.
+        Placement.FitManualSizes(S, new System.Windows.Int32Rect(dest.Bounds.X, dest.Bounds.Y, dest.Bounds.Width, dest.Bounds.Height),
+            Native.ScaleFor(dest.Bounds) ?? VisualTreeHelper.GetDpi(this).DpiScaleX);
         // Solta onde caiu, mas nunca grava uma posição sem volta (o Apply abaixo já reposiciona a janela).
-        var (dx, dy) = FitIsland(rc.Left, rc.Top, VisualTreeHelper.GetDpi(this).DpiScaleX, screens[S.Monitor].Bounds);
+        double d = Native.ScaleFor(dest.Bounds) ?? VisualTreeHelper.GetDpi(this).DpiScaleX;
+        var (dx, dy) = FitIsland((int)Math.Round(S.CustomX - Width * d / 2), (int)Math.Round(S.CustomY), d, dest.Bounds);
         S.CustomX += dx; S.CustomY += dy;
         Settings.Apply();
         // A notificação de DPI do Windows pode chegar depois do fim do arrasto: com o DPI antigo o encaixe acima
@@ -1178,10 +1213,11 @@ public sealed class IslandWindow : Window
 
     void ApplyLook()
     {
-        // 1% = vidro quase invisível, 100% = vidro sólido. O fundo desfocado (captura da tela) e o tint escalam juntos com o valor;
-        // antes a captura ficava sempre a 100% e o mínimo era 30%, então o vidro nunca parecia transparente.
+        // 1% = vidro quase invisível, 100% = vidro sólido. A OPACIDADE é só o peso do tint: a captura desfocada fica
+        // sempre com o mesmo peso, então baixar a opacidade não apaga mais o desfoque (os dois controles são
+        // independentes). Com o desfoque em 0 o vidro fica de fato transparente, porque a captura some.
         double a = Math.Clamp(S.Opacity, 0.01, 1);
-        _backdrop.Opacity = a;
+        _backdrop.Opacity = 1;
         _backdrop.Visibility = S.Look == IslandLook.SolidBlack || S.BlurAmount <= 0 ? Visibility.Collapsed : Visibility.Visible;
         switch (S.Look)
         {
@@ -1447,9 +1483,9 @@ public sealed class IslandWindow : Window
 
     (double w, double h, double r) Target(St s) => s switch
     {
-        St.Expanded => (S.ExpandedWidth, S.ExpandedHeight, Floating ? 36 : 28),
+        St.Expanded => (S.ExpandedWidth, S.ExpandedHeight, HitRegion.ExpandedRadius(Floating)),
         St.Banner => (Math.Max(S.CollapsedWidth + 180, 400), 76, Floating ? 38 : 26),
-        _ => (CollapsedWidthNow, S.CollapsedHeight, Floating ? S.CollapsedHeight / 2 : Math.Min(20, S.CollapsedHeight * 0.55))
+        _ => (CollapsedWidthNow, S.CollapsedHeight, HitRegion.CollapsedRadius(Floating, S.CollapsedHeight))
     };
 
     void SetState(St s, bool snap = false)
@@ -1893,7 +1929,9 @@ public sealed class IslandWindow : Window
     /// </summary>
     async void CaptureBackdrop()
     {
-        if (S.Look == IslandLook.SolidBlack || S.BlurAmount <= 0 || _hwnd == IntPtr.Zero || _capturing) return;
+        // Offscreen não há tela atrás: a cópia sairia preta e diferente a cada execução. O PNG do harness fica
+        // sem o vidro capturado (o tint, o grão e a borda continuam lá) — de propósito, para ser determinístico.
+        if (RenderOnly || S.Look == IslandLook.SolidBlack || S.BlurAmount <= 0 || _hwnd == IntPtr.Zero || _capturing) return;
         _capturing = true;
         bool excluded = false;
         IntPtr shadowHwnd = _shadowWin is { IsVisible: true } ? new WindowInteropHelper(_shadowWin).Handle : IntPtr.Zero;
@@ -2012,6 +2050,7 @@ public sealed class IslandWindow : Window
         _moving = true;
         try { DragMove(); } catch { } finally { _moving = false; }
         SaveDraggedPosition();
+        SyncShadowWindow(true);      // o halo estava escondido durante o gesto: reaparece já no destino
     }
 
     void OnIslandUp(object sender, MouseButtonEventArgs e)

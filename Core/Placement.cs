@@ -41,4 +41,45 @@ public static class Placement
         int gap = islandTop - areaTop;
         return slack > 0 && gap > 0 && gap <= slack ? -gap : 0;
     }
+
+    // ---------------- Modo livre (Configurações → Dimensões) ----------------
+
+    /// <summary>
+    /// Faixa do modo livre. Fica aqui porque os campos das Configurações, o ajuste por monitor e o tamanho de
+    /// medição do `--bench` precisam do mesmo limite — três cópias divergem na primeira mudança.
+    /// </summary>
+    public const double ManualMinWidth = 460, ManualMinHeight = 240;
+    public const double ManualMinCollapsedWidth = 140, ManualMinCollapsedHeight = 28;
+    public const double ManualMaxWidth = 900, ManualMaxHeight = 520;
+    public const double ManualMaxCollapsedWidth = 360, ManualMaxCollapsedHeight = 56;
+
+    /// <summary>
+    /// Maior tamanho que cabe na área de trabalho. A área chega em pixels físicos e os ajustes estão em DIPs:
+    /// sem converter pelo DPI do monitor a conta erra em 125/150/200% (a ilha "cabia" e metade ficava fora).
+    /// Nunca devolve menos que o mínimo do modo livre — num monitor pequeno demais, encolher abaixo disso
+    /// quebraria o conteúdo em vez de resolver.
+    /// </summary>
+    public static (double w, double h) FitSize(double w, double h, Int32Rect area, double dpi, double minW, double minH)
+    {
+        if (dpi <= 0) dpi = 1;
+        if (area.Width <= 0 || area.Height <= 0) return (w, h);          // área desconhecida: não mexe
+        double maxW = Math.Max(minW, area.Width / dpi);
+        double maxH = Math.Max(minH, area.Height / dpi);
+        return (Math.Clamp(w, minW, maxW), Math.Clamp(h, minH, maxH));
+    }
+
+    /// <summary>
+    /// Ajusta expandida e recolhida ao que cabe na área quando o modo livre está ligado. Devolve true quando
+    /// algum valor mudou — quem chama então salva e reposiciona. O proporcional não passa por aqui: as
+    /// porcentagens 86–118% são a garantia de encaixe dele.
+    /// </summary>
+    public static bool FitManualSizes(AppSettings s, Int32Rect area, double dpi)
+    {
+        if (!s.ManualSize) return false;
+        var (ew, eh) = FitSize(s.ExpandedWidth, s.ExpandedHeight, area, dpi, ManualMinWidth, ManualMinHeight);
+        var (cw, ch) = FitSize(s.CollapsedWidth, s.CollapsedHeight, area, dpi, ManualMinCollapsedWidth, ManualMinCollapsedHeight);
+        bool changed = ew != s.ExpandedWidth || eh != s.ExpandedHeight || cw != s.CollapsedWidth || ch != s.CollapsedHeight;
+        s.ExpandedWidth = ew; s.ExpandedHeight = eh; s.CollapsedWidth = cw; s.CollapsedHeight = ch;
+        return changed;
+    }
 }

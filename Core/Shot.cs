@@ -10,6 +10,8 @@ namespace TzIsland;
 ///   TzIsland.exe --shot pasta\ --dpi 150                       (um caso, em 150% de DPI)
 ///   TzIsland.exe --shot pasta\ --matrix [--state expanded]     (4 DPIs × Clássico/Flutuante)
 /// A janela é criada fora do fluxo normal (sem mutex, sem bandeja, sem serviços) e fecha ao terminar.
+/// A matriz roda com <see cref="IslandWindow.RenderOnly"/>: nenhuma janela aparece no desktop e a tela não é
+/// capturada, então é seguro rodar em CI (e o código de saída vira 1 se algum caso sair em branco).
 public static class Shot
 {
     public readonly record struct Args(string Dir, string State, string? Page, double Scale, double Dpi, bool Matrix)
@@ -29,6 +31,31 @@ public static class Shot
         double dpi = double.TryParse(Val("--dpi"), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? Math.Clamp(d, 50, 400) : 0;
         return new Args(a[i + 1], (Val("--state") ?? "collapsed").ToLowerInvariant(), Val("--page"),
             Math.Clamp(scale, 0.5, 3), dpi, a.Contains("--matrix"));
+    }
+
+    /// <summary>Tamanho real do PNG e fração de pixels com alfa (o quanto foi de fato desenhado).</summary>
+    public readonly record struct Info(int Width, int Height, double Ink);
+
+    /// <summary>
+    /// Relê um PNG do harness para provar que ele não saiu em branco. Sem isto a matriz "passava" mesmo
+    /// quando a janela era criada e nada era desenhado — o arquivo existia, só com o fundo transparente.
+    /// </summary>
+    public static Info Inspect(string path)
+    {
+        using var fs = File.OpenRead(path);
+        var frame = BitmapDecoder.Create(fs, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad).Frames[0];
+        var bgra = new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0);
+        int w = bgra.PixelWidth, h = bgra.PixelHeight, stride = w * 4;
+        var px = new byte[stride * h];
+        bgra.CopyPixels(px, stride, 0);
+        int ink = 0, total = 0;
+        for (int y = 0; y < h; y += 3)                 // amostragem: o suficiente para detectar tela vazia
+            for (int x = 0; x < w; x += 3)
+            {
+                total++;
+                if (px[y * stride + x * 4 + 3] > 8) ink++;
+            }
+        return new Info(w, h, total == 0 ? 0 : (double)ink / total);
     }
 
     /// <summary>

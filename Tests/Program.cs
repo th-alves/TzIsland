@@ -43,7 +43,9 @@ static class Program
         Supervisor();
         WelcomeSetting();
         ShotArgs();
+        ShotInk();
         PlacementTests();
+        FitSizes();
         Console.WriteLine($"\n{_pass} passaram, {_fail} falharam");
         return _fail == 0 ? 0 : 1;
     }
@@ -170,11 +172,17 @@ static class Program
     static void Silhouette()
     {
         Console.WriteLine("silhueta: alfa desenhado × região da janela");
-        // Tamanhos padrão do app (Configurações > layout): recolhido 150×36 e expandido 760×356.
-        var states = new (string name, double w, double h, double r)[]
+        // Padrão do app (recolhido 150×36, expandido 760×356) MAIS os extremos que o modo livre permite
+        // (460×240 / 900×520 e 140×28 / 360×56): são os tamanhos que nenhum teste desenhava e onde raio, ombro do
+        // notch e degraus de canto mudam de proporção.
+        var states = new (string name, double w, double h, bool collapsed)[]
         {
-            ("recolhido", 150, 36, 18),
-            ("expandido", 760, 356, 22),
+            ("recolhido padrão", 150, 36, true),
+            ("recolhido mínimo", 140, 28, true),
+            ("recolhido máximo", 360, 56, true),
+            ("expandido padrão", 760, 356, false),
+            ("expandido mínimo", 460, 240, false),
+            ("expandido máximo", 900, 520, false),
         };
         foreach (var (dpiName, s) in new[] { ("100%", 1.0), ("125%", 1.25), ("150%", 1.5), ("200%", 2.0) })
         {
@@ -187,7 +195,8 @@ static class Program
                 foreach (var st in states)
                     foreach (double off in new[] { 0.0, 0.5 })
                     {
-                        var c = Coverage(floating, s, st.w, st.h, st.r, off);
+                        double r = st.collapsed ? TzIsland.HitRegion.CollapsedRadius(floating, st.h) : TzIsland.HitRegion.ExpandedRadius(floating);
+                        var c = Coverage(floating, s, st.w, st.h, r, off);
                         drawn += c.drawn;
                         cutsExact += c.cutExact;
                         if (c.cut > 0 || c.drawn == 0)
@@ -199,7 +208,11 @@ static class Program
         }
     }
 
-    /// <summary>Desenha a silhueta, recorta com a região real e conta os pixels com alfa que ficaram de fora.</summary>
+    /// <summary>
+    /// Desenha a silhueta, recorta com a região real e conta os pixels com alfa que ficaram de fora. O raio vem
+    /// de <see cref="TzIsland.HitRegion"/> — as mesmas funções que a janela usa para desenhar (antes o teste
+    /// tinha 22/18 fixos, uma silhueta que o app não desenha).
+    /// </summary>
     static (int drawn, int cut, int cutExact, int max) Coverage(bool floating, double dpi, double w, double h, double radius, double off)
     {
         double pw = w * dpi, ph = h * dpi;
@@ -537,6 +550,82 @@ static class Program
         Check("sem --dpi, vale o --scale", Shot.Parse(new[] { "--shot", "s", "--scale", "2" })!.Value.EffectiveScale == 2);
         Check("--dpi inválido é ignorado", Shot.Parse(new[] { "--shot", "s", "--dpi", "abc" })!.Value.Dpi == 0);
         Check("--dpi fora da faixa é limitado", Shot.Parse(new[] { "--shot", "s", "--dpi", "900" })!.Value.Dpi == 400);
+    }
+
+    /// <summary>
+    /// A matriz de DPI só vale como gate se um arquivo vazio for reprovado. `Shot.Inspect` relê o PNG:
+    /// aqui um fundo transparente tem de dar tinta 0 e um cartão opaco, tinta 1.
+    /// </summary>
+    static void ShotInk()
+    {
+        Console.WriteLine("harness --shot: imagem vazia");
+        string dir = Path.Combine(Path.GetTempPath(), "tzshot-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            FrameworkElement Render(System.Windows.Media.Brush bg)
+            {
+                var e = new Border { Width = 40, Height = 20, Background = bg };
+                e.Measure(new System.Windows.Size(40, 20));
+                e.Arrange(new System.Windows.Rect(0, 0, 40, 20));
+                return e;
+            }
+
+            var blank = Shot.Inspect(Shot.Save(Render(Brushes.Transparent), 40, 20, dir, "blank", 1));
+            Check("fundo transparente não conta como desenho", blank.Ink < 0.001, $"tinta {blank.Ink:P0}");
+            Check("o tamanho do PNG é o pedido", blank.Width == 40 && blank.Height == 20, $"{blank.Width}x{blank.Height}");
+
+            var solid = Shot.Inspect(Shot.Save(Render(Brushes.White), 40, 20, dir, "solid", 1));
+            Check("conteúdo opaco conta como desenho", solid.Ink > 0.99, $"tinta {solid.Ink:P0}");
+
+            var scaled = Shot.Inspect(Shot.Save(Render(Brushes.White), 40, 20, dir, "scaled", 2));
+            Check("escala dobra o PNG", scaled.Width == 80 && scaled.Height == 40, $"{scaled.Width}x{scaled.Height}");
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    /// <summary>
+    /// Modo livre × tela: a área chega em pixels físicos e o tamanho em DIPs, então a conta só fecha com o
+    /// DPI do monitor. O proporcional não pode ser tocado por esse caminho.
+    /// </summary>
+    static void FitSizes()
+    {
+        Console.WriteLine("modo livre: caber na tela");
+        var full = new Int32Rect(0, 0, 1920, 1080);
+        var (w, h) = TzIsland.Placement.FitSize(900, 520, full, 1, 460, 240);
+        Check("cabe em 1920x1080 a 100% e não muda", w == 900 && h == 520, $"{w}x{h}");
+
+        (w, h) = TzIsland.Placement.FitSize(900, 520, new Int32Rect(0, 0, 1366, 728), 2, 460, 240);
+        Check("a 200% o limite cai pela metade em DIPs", w == 683 && h == 364, $"{w}x{h}");
+
+        (w, h) = TzIsland.Placement.FitSize(900, 520, new Int32Rect(0, 0, 400, 300), 1, 460, 240);
+        Check("nunca desce abaixo do mínimo do modo livre", w == 460 && h == 300, $"{w}x{h}");
+
+        (w, h) = TzIsland.Placement.FitSize(900, 520, new Int32Rect(0, 0, 0, 0), 1, 460, 240);
+        Check("área desconhecida não mexe no tamanho", w == 900 && h == 520, $"{w}x{h}");
+
+        (w, h) = TzIsland.Placement.FitSize(900, 520, new Int32Rect(0, 0, 1366, 728), 0, 460, 240);
+        Check("DPI inválido vale 100%", w == 900 && h == 520, $"{w}x{h}");
+
+        var s = new AppSettings { ManualSize = false, ExpandedWidth = 900, ExpandedHeight = 520 };
+        bool changed = TzIsland.Placement.FitManualSizes(s, new Int32Rect(0, 0, 400, 300), 1);
+        Check("proporcional não é ajustado por este caminho", !changed && s.ExpandedWidth == 900 && s.ExpandedHeight == 520);
+
+        var livre = new AppSettings { ManualSize = true, ExpandedWidth = 900, ExpandedHeight = 520, CollapsedWidth = 300, CollapsedHeight = 36 };
+        changed = TzIsland.Placement.FitManualSizes(livre, new Int32Rect(0, 0, 800, 400), 1);
+        Check("expandida livre reduz ao que cabe", changed && livre.ExpandedWidth == 800 && livre.ExpandedHeight == 400, $"{livre.ExpandedWidth}x{livre.ExpandedHeight}");
+        Check("recolhida que já cabia fica igual", livre.CollapsedWidth == 300 && livre.CollapsedHeight == 36);
+
+        var pequena = new AppSettings { ManualSize = true, ExpandedWidth = 500, ExpandedHeight = 300, CollapsedWidth = 360, CollapsedHeight = 56 };
+        changed = TzIsland.Placement.FitManualSizes(pequena, new Int32Rect(0, 0, 300, 30), 1);
+        Check("recolhida reduz junto com a expandida", changed && pequena.CollapsedWidth == 300 && pequena.CollapsedHeight == 30, $"{pequena.CollapsedWidth}x{pequena.CollapsedHeight}");
+
+        var minuscula = new AppSettings { ManualSize = true, ExpandedWidth = 500, ExpandedHeight = 300, CollapsedWidth = 360, CollapsedHeight = 56 };
+        TzIsland.Placement.FitManualSizes(minuscula, new Int32Rect(0, 0, 300, 10), 1);
+        Check("numa tela menor que o mínimo, fica no mínimo", minuscula.CollapsedWidth == 300 && minuscula.CollapsedHeight == 28, $"{minuscula.CollapsedWidth}x{minuscula.CollapsedHeight}");
+
+        var jaCabe = new AppSettings { ManualSize = true, ExpandedWidth = 600, ExpandedHeight = 300, CollapsedWidth = 200, CollapsedHeight = 36 };
+        changed = TzIsland.Placement.FitManualSizes(jaCabe, new Int32Rect(0, 0, 1920, 1080), 1);
+        Check("sem excesso, nada muda e devolve false", !changed && jaCabe.ExpandedWidth == 600);
     }
 
     static void PlacementTests()

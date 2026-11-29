@@ -136,6 +136,123 @@ public sealed class SettingsWindow : Window
     static StackPanel Panel() => new();
     static StackPanel Host(StackPanel p) => Cards.TryGetValue(p, out var c) ? c : p;
 
+    /// <summary>Vidro em uma linha: deixa claro o que a opacidade faz e o que o desfoque faz.</summary>
+    static string LookSummary()
+    {
+        var s = Settings.Current;
+        string blur = s.BlurAmount <= 0 ? "desfoque desligado (vidro transparente)" : $"desfoque {s.BlurAmount:0} px";
+        return $"Agora: {Math.Round(s.Opacity * 100)}% de opacidade · {blur}. A opacidade cobre o fundo; o desfoque borra o fundo — um não mexe no outro.";
+    }
+
+    /// <summary>Tamanho atual em px, para o número ao lado do campo não ser a única referência.</summary>
+    static string SizeSummary()
+    {
+        var s = Settings.Current;
+        return $"Expandida: {s.ExpandedWidth:0}×{s.ExpandedHeight:0} px · recolhida: {s.CollapsedWidth:0}×{s.CollapsedHeight:0} px";
+    }
+
+    static void SetExpandSize(double pct)
+    {
+        Settings.Current.ExpandedWidth = Math.Clamp(760 * pct / 100, Placement.ManualMinWidth, Placement.ManualMaxWidth);
+        Settings.Current.ExpandedHeight = Math.Clamp(356 * pct / 100, Placement.ManualMinHeight, Placement.ManualMaxHeight);
+    }
+
+    static void SetCollapsedSize(double pct)
+    {
+        Settings.Current.CollapsedWidth = Math.Clamp(150 * pct / 100, Placement.ManualMinCollapsedWidth, Placement.ManualMaxCollapsedWidth);
+        Settings.Current.CollapsedHeight = Math.Clamp(36 * pct / 100, Placement.ManualMinCollapsedHeight, Placement.ManualMaxCollapsedHeight);
+    }
+
+    const string ProportionalSizeHint = "Largura e altura mudam juntas, na proporção padrão, para o conteúdo continuar encaixado. O mínimo é 86%: abaixo disso os cartões maiores não cabem.";
+    const string ManualSizeHint = "Largura e altura livres, em pixels. Abaixo de ~85% da largura padrão a maioria das páginas não cabe inteira e o conteúdo é cortado pelas bordas.";
+
+    /// <summary>
+    /// Linha compacta "largura × altura" em px. Grava só ao sair do campo ou no Enter: redimensionar a ilha a cada
+    /// tecla faria a janela tremer enquanto o número está pela metade. Devolve o refresh dos campos — quando o
+    /// tamanho muda por fora (troca de monitor), o número na tela precisa acompanhar.
+    /// </summary>
+    static Action SizePair(StackPanel host, string label, Func<double> w, Func<double> h, Action<double, double> set,
+        double wMin, double wMax, double hMin, double hMax, Action changed)
+    {
+        var g = K.Cols("78", "auto", "auto", "auto", "*");
+        g.Margin = new Thickness(0, 5, 0, 5); g.MinHeight = 32;
+        var l = K.T(label, 12.5, K.Dim); l.VerticalAlignment = VerticalAlignment.Center;
+        var fw = K.NumBox(); var fh = K.NumBox();
+        fw.Width = 58; fh.Width = 58; fw.Height = 28; fh.Height = 28; fw.FontSize = 12; fh.FontSize = 12;
+        var x = K.T("×", 11.5, K.Muted); x.Margin = new Thickness(7, 0, 7, 0); x.VerticalAlignment = VerticalAlignment.Center;
+        var unit = K.T("px", 11, K.Faint); unit.Margin = new Thickness(9, 0, 0, 0); unit.VerticalAlignment = VerticalAlignment.Center;
+        void Show()
+        {
+            fw.Text = w().ToString("0", CultureInfo.InvariantCulture);
+            fh.Text = h().ToString("0", CultureInfo.InvariantCulture);
+        }
+        void Commit()
+        {
+            var tw = fw.Text.Replace(',', '.').Trim(); var th = fh.Text.Replace(',', '.').Trim();
+            if (double.TryParse(tw, NumberStyles.Float, CultureInfo.InvariantCulture, out var vw)
+                && double.TryParse(th, NumberStyles.Float, CultureInfo.InvariantCulture, out var vh))
+            {
+                set(Math.Round(Math.Clamp(vw, wMin, wMax)), Math.Round(Math.Clamp(vh, hMin, hMax)));
+                changed();
+                Settings.Apply(SettingsChange.Layout);
+            }
+            Show();
+        }
+        foreach (var f in new[] { fw, fh })
+        {
+            f.LostFocus += (_, _) => Commit();
+            f.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Commit(); e.Handled = true; } };
+            f.GotKeyboardFocus += (_, _) => f.SelectAll();
+        }
+        Show();
+        g.Children.Add(l);
+        g.Children.Add(fw.At(col: 1).Vc());
+        g.Children.Add(x.At(col: 2));
+        g.Children.Add(fh.At(col: 3).Vc());
+        g.Children.Add(unit.At(col: 4));
+        host.Children.Add(g);
+        return Show;
+    }
+
+    /// <summary>Monitor cujo tamanho vale para os avisos: o escolhido no combo, ou o da posição livre.</summary>
+    static System.Windows.Forms.Screen ActiveScreen()
+    {
+        var s = Settings.Current;
+        var screens = System.Windows.Forms.Screen.AllScreens;
+        if (s.Anchor == IslandAnchor.Custom)
+            return System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)s.CustomX, (int)s.CustomY));
+        return screens[Math.Clamp(s.Monitor, 0, screens.Length - 1)];
+    }
+
+    /// <summary>
+    /// Aviso do modo livre: a largura/altura digitada não cabe na área de trabalho do monitor ativo. Vazio
+    /// quando cabe ou no modo proporcional (que tem piso próprio e não é afetado por este controle).
+    /// O limite sai em DIPs, como os campos, e já conta o DPI do monitor.
+    /// </summary>
+    static string FitWarning()
+    {
+        var s = Settings.Current;
+        if (!s.ManualSize) return "";
+        var sc = ActiveScreen();
+        double dpi = Native.ScaleFor(sc.Bounds) ?? 1;
+        var area = new System.Windows.Int32Rect(sc.Bounds.X, sc.Bounds.Y, sc.Bounds.Width, sc.Bounds.Height);
+        var parts = new List<string>();
+        void Check(string label, double w, double h, double minW, double minH)
+        {
+            var (fw, fh) = Placement.FitSize(w, h, area, dpi, minW, minH);
+            if (fw >= w && fh >= h) return;
+            var fits = new List<string>();
+            if (fw < w) fits.Add($"{fw:0} de largura");
+            if (fh < h) fits.Add($"{fh:0} de altura");
+            parts.Add($"{label} cabe até {string.Join(" e ", fits)}");
+        }
+        Check("expandida", s.ExpandedWidth, s.ExpandedHeight, Placement.ManualMinWidth, Placement.ManualMinHeight);
+        Check("recolhida", s.CollapsedWidth, s.CollapsedHeight, Placement.ManualMinCollapsedWidth, Placement.ManualMinCollapsedHeight);
+        if (parts.Count == 0) return "";
+        string zoom = Math.Abs(dpi - 1) < 0.01 ? "" : $" a {Math.Round(dpi * 100)}%";
+        return $"Não cabe na tela de {sc.Bounds.Width}×{sc.Bounds.Height}{zoom}: {string.Join("; ", parts)}.";
+    }
+
     static void AddRow(StackPanel p, UIElement row)
     {
         var h = Host(p);
@@ -175,7 +292,8 @@ public sealed class SettingsWindow : Window
         AddRow(p, g);
     }
 
-    static void Slide(StackPanel p, string label, double min, double max, Func<double> get, Action<double> set, string fmt = "0")
+    /// <summary>Devolve a barra e o campo para quem precisa reexibir o valor atual (ex.: voltar do modo de tamanho livre).</summary>
+    static (PillSlider s, TextBox v) Slide(StackPanel p, string label, double min, double max, Func<double> get, Action<double> set, string fmt = "0", SettingsChange kind = SettingsChange.Layout)
     {
         var box = new StackPanel { Margin = new Thickness(0, 10, 0, 10) };
         var top = K.Cols("*", "auto");
@@ -188,7 +306,7 @@ public sealed class SettingsWindow : Window
         var s = new PillSlider { Value = max > min ? (get() - min) / (max - min) : 0, Margin = new Thickness(0, 6, 0, 0) };
         var apply = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(70) };
         // Kind tipado: arrastar o slider não reconstrói a barra nem assenta as animações da ilha.
-        apply.Tick += (_, _) => { apply.Stop(); Settings.Apply(SettingsChange.Layout); };
+        apply.Tick += (_, _) => { apply.Stop(); Settings.Apply(kind); };
         s.Changed += x =>
         {
             double val = min + x * (max - min);
@@ -214,6 +332,7 @@ public sealed class SettingsWindow : Window
         v.GotKeyboardFocus += (_, _) => v.SelectAll();
         box.Children.Add(s);
         AddRow(p, box);
+        return (s, v);
     }
 
     static void Combo<T>(StackPanel p, string label, (string, T)[] items, Func<T> get, Action<T> set) where T : notnull
@@ -278,21 +397,101 @@ public sealed class SettingsWindow : Window
         Section(p, "Estilo da Ilha");
         Combo(p, "Formato da ilha", new[] { ("Clássico", IslandStyle.Classic), ("Flutuante", IslandStyle.Floating) }, () => S.Style, v => S.Style = v);
         Combo(p, "Aparência visual", new[] { ("Liquid Glass", IslandLook.LiquidGlass), ("Dark Glass", IslandLook.DarkGlass), ("Solid Black", IslandLook.SolidBlack) }, () => S.Look, v => S.Look = v);
-        Slide(p, "Opacidade do vidro (%)", 1, 100, () => Math.Round(S.Opacity * 100), v => S.Opacity = v / 100);
-        Slide(p, "Intensidade do desfoque", 0, 60, () => S.BlurAmount, v => S.BlurAmount = v);
-        Note(p, "O desfoque captura realisticamente a área atrás da ilha no momento da expansão.");
+        // Opacidade e desfoque são independentes: a opacidade muda só o quanto o vidro cobre o fundo; o desfoque
+        // muda só o borrão (e o quanto do fundo aparece). Ao arrastar, a ilha abre para o efeito ficar visível.
+        TextBlock? lookNote = null;
+        void UpdateLook() { if (lookNote != null) lookNote.Text = LookSummary(); Settings.RequestPreview(); }
+        Slide(p, "Opacidade do vidro (%)", 1, 100, () => Math.Round(S.Opacity * 100), v => { S.Opacity = v / 100; UpdateLook(); }, "0", SettingsChange.Look);
+        Slide(p, "Intensidade do desfoque", 0, 60, () => S.BlurAmount, v => { S.BlurAmount = v; UpdateLook(); }, "0", SettingsChange.Look);
+        lookNote = Note(p, LookSummary());
 
         Section(p, "Dimensões");
-        Slide(p, "Largura expandida", 460, 900, () => S.ExpandedWidth, v => S.ExpandedWidth = v);
-        Slide(p, "Altura expandida", 240, 520, () => S.ExpandedHeight, v => S.ExpandedHeight = v);
-        Slide(p, "Largura recolhida", 140, 360, () => S.CollapsedWidth, v => S.CollapsedWidth = v);
-        Slide(p, "Altura recolhida", 28, 56, () => S.CollapsedHeight, v => S.CollapsedHeight = v);
+        // Um controle por estado: a ilha cresce em largura e altura na mesma proporção, então o conteúdo nunca
+        // fica esticado. A porcentagem é sobre o tamanho padrão (760x356 expandida, 150x36 recolhida).
+        TextBlock? sizeNote = null;
+        TextBlock? fitNote = null;
+        void UpdateSize()
+        {
+            if (sizeNote != null) sizeNote.Text = SizeSummary();
+            if (fitNote == null) return;
+            string warn = FitWarning();
+            fitNote.Text = warn;
+            fitNote.Foreground = warn.Length > 0 ? K.Orange : K.Faint;
+        }
+
+        // Dois modos, um visível por vez: proporcional (padrão, dois sliders) ou livre (dois campos por estado).
+        // O livre é uma linha por estado, sem mais quatro sliders ocupando a aba.
+        var pct = new StackPanel();
+        var free = new StackPanel { Visibility = Visibility.Collapsed };
+        Host(p).Children.Add(pct);
+        Host(p).Children.Add(free);
+        var exSize = Slide(pct, "Tamanho ao expandir (%)", 86, 118, () => Math.Clamp(S.ExpandedWidth / 760 * 100, 86, 118), v => { SetExpandSize(v); UpdateSize(); });
+        var coSize = Slide(pct, "Tamanho recolhida (%)", 95, 240, () => Math.Clamp(S.CollapsedWidth / 150 * 100, 95, 240), v => { SetCollapsedSize(v); UpdateSize(); });
+        sizeNote = Note(pct, SizeSummary());
+
+        var modeRow = K.Cols("*", "auto");
+        modeRow.Margin = new Thickness(0, 8, 0, 2); modeRow.MinHeight = 38;
+        var modeLabel = K.T("Ajustar largura e altura separadamente", 13, K.Fg);
+        modeLabel.TextWrapping = TextWrapping.Wrap; modeLabel.TextTrimming = TextTrimming.None; modeLabel.Margin = new Thickness(0, 0, 16, 0);
+        modeRow.Children.Add(modeLabel.Vc());
+        var modeSw = new SwitchToggle(); modeSw.SnapTo(S.ManualSize);
+        modeRow.Children.Add(modeSw.At(col: 1));
+        Host(p).Children.Add(modeRow);
+
+        var refreshExpanded = SizePair(free, "Expandida", () => S.ExpandedWidth, () => S.ExpandedHeight,
+            (w, h) => { S.ExpandedWidth = w; S.ExpandedHeight = h; }, Placement.ManualMinWidth, Placement.ManualMaxWidth, Placement.ManualMinHeight, Placement.ManualMaxHeight, UpdateSize);
+        var refreshCollapsed = SizePair(free, "Recolhida", () => S.CollapsedWidth, () => S.CollapsedHeight,
+            (w, h) => { S.CollapsedWidth = w; S.CollapsedHeight = h; }, Placement.ManualMinCollapsedWidth, Placement.ManualMaxCollapsedWidth, Placement.ManualMinCollapsedHeight, Placement.ManualMaxCollapsedHeight, UpdateSize);
+        fitNote = Note(free, "");
+
+        var sizeHint = Note(p, "");
+        void SyncMode()
+        {
+            pct.Visibility = S.ManualSize ? Visibility.Collapsed : Visibility.Visible;
+            free.Visibility = S.ManualSize ? Visibility.Visible : Visibility.Collapsed;
+            sizeHint.Text = S.ManualSize ? ManualSizeHint : ProportionalSizeHint;
+            UpdateSize();
+            if (S.ManualSize)
+            {
+                // O tamanho pode ter mudado por fora (troca de monitor): o campo e o aviso acompanham.
+                refreshExpanded(); refreshCollapsed();
+                return;
+            }
+            // Voltou ao proporcional: a barra e o campo refletem o tamanho gravado agora. Sem isto ficavam na
+            // posição de quando a aba abriu, enquanto a nota embaixo já mostrava os pixels do modo livre.
+            double ep = Math.Clamp(S.ExpandedWidth / 760 * 100, 86, 118), cp = Math.Clamp(S.CollapsedWidth / 150 * 100, 95, 240);
+            exSize.s.Value = (ep - 86) / 32; exSize.v.Text = Math.Round(ep).ToString("0", CultureInfo.InvariantCulture);
+            coSize.s.Value = (cp - 95) / 145; coSize.v.Text = Math.Round(cp).ToString("0", CultureInfo.InvariantCulture);
+        }
+        modeSw.Toggled += on => { S.ManualSize = on; SyncMode(); Settings.Apply(SettingsChange.Layout); };
+        SyncMode();
+        Note(p, "O desfoque captura a área atrás da ilha no momento da expansão.");
 
         Section(p, "Posicionamento");
         Combo(p, "Alinhamento na tela", new[] { ("Centro", IslandAnchor.TopCenter), ("Esquerda", IslandAnchor.TopLeft), ("Direita", IslandAnchor.TopRight), ("Livre (arrastar)", IslandAnchor.Custom) }, () => S.Anchor, v => S.Anchor = v);
         var screens = System.Windows.Forms.Screen.AllScreens.Select((s, i) => ($"Monitor {i + 1}{(s.Primary ? " (principal)" : "")}", i)).ToArray();
         int primaryIdx = Math.Max(0, Array.FindIndex(System.Windows.Forms.Screen.AllScreens, s => s.Primary));
-        Combo(p, "Monitor ativo", screens, () => S.Monitor < 0 ? primaryIdx : Math.Min(S.Monitor, screens.Length - 1), v => S.Monitor = v);
+        Combo(p, "Monitor ativo", screens, () => S.Monitor < 0 ? primaryIdx : Math.Min(S.Monitor, screens.Length - 1), v =>
+        {
+            S.Monitor = v;
+            // Posição livre: escolher o monitor move a ilha para o topo centrado nele. Antes a coordenada salva
+            // continuava mandando e a escolha do monitor não fazia nada (a ilha podia até ficar em outra tela).
+            if (S.Anchor == IslandAnchor.Custom && v >= 0 && v < System.Windows.Forms.Screen.AllScreens.Length)
+            {
+                var b = System.Windows.Forms.Screen.AllScreens[v].Bounds;
+                S.CustomX = b.Left + b.Width / 2.0;
+                S.CustomY = b.Top;
+            }
+            // Modo livre: o tamanho vale para todos os monitores, então ao escolher um menor a ilha reduz ao que
+            // cabe em vez de abrir com metade fora da tela. O aviso abaixo dos campos mostra o limite.
+            if (v >= 0 && v < System.Windows.Forms.Screen.AllScreens.Length)
+            {
+                var b = System.Windows.Forms.Screen.AllScreens[v].Bounds;
+                double dpi = Native.ScaleFor(b) ?? 1;
+                Placement.FitManualSizes(S, new System.Windows.Int32Rect(b.X, b.Y, b.Width, b.Height), dpi);
+                SyncMode();
+            }
+        });
         Check(p, "Permitir arrastar para reposicionar", () => S.AllowDrag, v => S.AllowDrag = v);
 
         Section(p, "Efeitos e Fluidez");
@@ -310,7 +509,7 @@ public sealed class SettingsWindow : Window
         Slide(p, "Volume dos sons (%)", 5, 100, () => Math.Round(S.SoundVolume * 100), v => S.SoundVolume = v / 100);
         Btn(p, "Testar som", () => { SoundFx.Open(); var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) }; t.Tick += (_, _) => { t.Stop(); SoundFx.Close(); }; t.Start(); });
         Note(p, "Os sons são gerados pelo próprio app (sem arquivos). Só tocam se a opção acima estiver ligada.");
-        Btn(p, "Restaurar layout padrão", () => { var d = new AppSettings(); S.Style = d.Style; S.Look = d.Look; S.Opacity = d.Opacity; S.BlurAmount = d.BlurAmount; S.ExpandedWidth = d.ExpandedWidth; S.ExpandedHeight = d.ExpandedHeight; S.CollapsedWidth = d.CollapsedWidth; S.CollapsedHeight = d.CollapsedHeight; S.Anchor = IslandAnchor.TopCenter; Settings.Apply(SettingsChange.Layout | SettingsChange.Look); Close(); ShowSingle(); });
+        Btn(p, "Restaurar layout padrão", () => { var d = new AppSettings(); S.Style = d.Style; S.Look = d.Look; S.Opacity = d.Opacity; S.BlurAmount = d.BlurAmount; S.ExpandedWidth = d.ExpandedWidth; S.ExpandedHeight = d.ExpandedHeight; S.CollapsedWidth = d.CollapsedWidth; S.CollapsedHeight = d.CollapsedHeight; S.ManualSize = d.ManualSize; S.Anchor = IslandAnchor.TopCenter; Settings.Apply(SettingsChange.Layout | SettingsChange.Look); Close(); ShowSingle(); });
         return p;
     }
 
@@ -489,31 +688,58 @@ public sealed class SettingsWindow : Window
         Section(p, "Módulos Corporativos");
         Note(p, "Módulos inativos não consomem recursos de CPU ou memória em segundo plano.");
         var orderNote = Note(p, "A ordem abaixo é a mesma da barra lateral da ilha (de cima para baixo). Use as setas para mudar um item de lugar: a mudança aparece na hora.");
-        foreach (var id in Modules.Order())
+        // A lista é a própria fonte da ordem: ao mover, as linhas são remontadas na ordem nova (antes só o texto
+        // da nota mudava e as linhas ficavam paradas, então a seta parecia não fazer nada).
+        var rows = new StackPanel();
+        void FillModules()
         {
-            var mid = id;
-            AddRow(p, ModuleRow(mid, orderNote));
+            rows.Children.Clear();
+            bool first = true;
+            foreach (var id in Modules.Order())
+            {
+                if (!first) rows.Children.Add(new Border { Height = 1, Background = K.Stroke });
+                first = false;
+                rows.Children.Add(ModuleRow(id, orderNote, FillModules));
+            }
         }
+        FillModules();
+        Host(p).Children.Add(new Border { Height = 1, Background = K.Stroke });
+        Host(p).Children.Add(rows);
         Btn(p, "Restaurar ordem padrão da barra", () => { S.NavOrder = Modules.All.Select(m => m.Id).ToList(); Settings.Apply(SettingsChange.Modules); Close(); ShowSingle(); });
 
         Section(p, "Cartões da página Início");
         var homeNote = Note(p, "Estes são os cartões que aparecem no Início. Desligue os que não usa e use as setas para mudar a ordem: o primeiro da lista é o primeiro da grade, e \"Tocando agora\" ocupa sempre duas colunas.");
-        foreach (var id in HomeWidgets.Order())
+        var homeRows = new StackPanel();
+        void FillHome()
         {
-            var hid = id;
-            AddRow(p, HomeRow(hid, homeNote));
+            homeRows.Children.Clear();
+            bool first = true;
+            foreach (var id in HomeWidgets.Order())
+            {
+                if (!first) homeRows.Children.Add(new Border { Height = 1, Background = K.Stroke });
+                first = false;
+                homeRows.Children.Add(HomeRow(id, homeNote, FillHome));
+            }
         }
+        FillHome();
+        Host(p).Children.Add(new Border { Height = 1, Background = K.Stroke });
+        Host(p).Children.Add(homeRows);
         Btn(p, "Restaurar cartões padrão do Início e de todas as seções", () => { S.HomeOrder = HomeWidgets.All.Select(w => w.Id).ToList(); S.HomeHidden.Clear(); S.CardOrder.Clear(); Settings.Apply(SettingsChange.Modules); Close(); ShowSingle(); });
         return p;
     }
 
     /// <summary>Linha de um cartão do Início: mostra/oculta + ordem na grade (mesmo desenho da linha de módulos).</summary>
-    static Grid HomeRow(string id, TextBlock note)
+    static Grid HomeRow(string id, TextBlock note, Action refresh)
     {
         var wrap = K.Cols("*", "auto", "auto", "auto");
         wrap.Margin = new Thickness(0, 10, 0, 10);
         var l = K.T(HomeWidgets.Title(id), 13, K.Fg); l.TextTrimming = TextTrimming.None; l.Margin = new Thickness(0, 0, 14, 0);
-        void Moved(int d) { HomeWidgets.Move(id, d); note.Text = "Ordem atual no Início: " + string.Join(" · ", HomeWidgets.Order().Where(HomeWidgets.IsOn).Select(HomeWidgets.Title)); }
+        void Moved(int d)
+        {
+            HomeWidgets.Move(id, d);
+            refresh();
+            note.Text = "Ordem atual no Início: " + string.Join(" · ", HomeWidgets.Order().Where(HomeWidgets.IsOn).Select(HomeWidgets.Title));
+        }
         var left = ArrowBtn("chevron-left", "Mover para a esquerda / para cima", () => Moved(-1));
         var right = ArrowBtn("chevron-right", "Mover para a direita / para baixo", () => Moved(+1));
         left.Margin = new Thickness(0, 0, 4, 0);
@@ -528,12 +754,17 @@ public sealed class SettingsWindow : Window
     }
 
     /// <summary>Linha de um módulo na aba Módulos: liga/desliga + ordem na barra lateral.</summary>
-    static Grid ModuleRow(string id, TextBlock orderNote)
+    static Grid ModuleRow(string id, TextBlock orderNote, Action refresh)
     {
         var wrap = K.Cols("*", "auto", "auto", "auto");
         wrap.Margin = new Thickness(0, 10, 0, 10);
         var l = K.T(Modules.Title(id), 13, K.Fg); l.TextWrapping = TextWrapping.Wrap; l.TextTrimming = TextTrimming.None; l.Margin = new Thickness(0, 0, 14, 0);
-        void Moved(int d) { Modules.Move(id, d); orderNote.Text = "Ordem atual: " + string.Join(" · ", Modules.Order().Where(Settings.Current.IsOn).Select(Modules.Title)); }
+        void Moved(int d)
+        {
+            Modules.Move(id, d);
+            refresh();
+            orderNote.Text = "Ordem atual: " + string.Join(" · ", Modules.Order().Where(Settings.Current.IsOn).Select(Modules.Title));
+        }
         var left = ArrowBtn("chevron-left", "Mover para cima na barra", () => Moved(-1));
         var right = ArrowBtn("chevron-right", "Mover para baixo na barra", () => Moved(+1));
         left.Margin = new Thickness(0, 0, 4, 0);

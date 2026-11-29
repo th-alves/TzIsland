@@ -59,6 +59,28 @@ internal static class Native
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder sb, int max);
     [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);   // 0x11 = excluir da captura (Win10 2004+)
+    [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT p, uint flags);
+    [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr monitor, int dpiType, out uint dpiX, out uint dpiY);
+    public const uint MONITOR_DEFAULTTONEAREST = 2;
+
+    /// <summary>
+    /// Escala (px por DIP) do monitor que contém a área. Serve para posicionar a ilha no monitor escolhido ANTES
+    /// de a janela chegar lá: <see cref="VisualTreeHelper.GetDpi"/> responde pela tela atual, então a centralização
+    /// era calculada com o DPI da tela de origem e a ilha ficava fora do centro ao trocar de monitor.
+    /// Devolve null quando o sistema não informa (aí quem chama usa o DPI atual como antes).
+    /// </summary>
+    public static double? ScaleFor(System.Drawing.Rectangle area)
+    {
+        try
+        {
+            var p = new POINT { X = area.Left + area.Width / 2, Y = area.Top + area.Height / 2 };
+            IntPtr monitor = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+            if (monitor == IntPtr.Zero) return null;
+            if (GetDpiForMonitor(monitor, 0, out uint dx, out _) != 0 || dx == 0) return null;
+            return dx / 96.0;
+        }
+        catch (Exception e) { Log.Write(e); return null; }
+    }
 
     // DDC/CI (brilho e contraste de monitores externos)
     [DllImport("dxva2.dll")] public static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr h, out uint n);

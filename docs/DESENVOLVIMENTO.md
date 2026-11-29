@@ -81,6 +81,20 @@ TzIsland.exe --shot shots --settings --tab 8 --scale 1.5     # janela de Configu
 Saída: `shots\<estado>[-página]@<escala>x.png` (a pasta `shots/` está no `.gitignore`).
 Limitação: os serviços não sobem nesse modo, então widgets de sistema aparecem com valores padrão.
 
+### Matriz de DPI (roda sem abrir janela)
+
+```bash
+TzIsland.exe --shot shots --matrix --state expanded     # 4 DPIs x Clássico/Flutuante = 8 PNGs + relatório
+```
+
+A matriz usa `IslandWindow.RenderOnly`: a janela é criada fora da tela, sem `Place()`, sem atalhos
+globais, sem o halo e sem captura de tela. Nada aparece no desktop, então ela roda em CI
+(`.github/workflows/windows.yml`) e pode ser executada enquanto o app está em uso. O relatório é
+`dpi-report.txt`; cada linha mostra DIPs, pixels e a fração de pixels desenhados. Se um caso sair em
+branco (arquivo criado, imagem vazia) ou com tamanho diferente do esperado, o processo sai com
+código 1 — é o que o workflow lê. Por não copiar a tela, o vidro sai sem o fundo capturado: o
+PNG serve para conferir geometria, silhueta e contraste, não o desfoque.
+
 ## Testes
 
 ```bash

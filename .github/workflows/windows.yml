@@ -24,3 +24,17 @@ jobs:
 
       - name: Tests
         run: dotnet run --project Tests -c Release
+
+      # Matriz de DPI (4 densidades x Clássico/Flutuante) sem abrir janela: o harness usa RenderOnly,
+      # então nada pisca no desktop e a tela não é capturada. Cada caso é conferido pelo tamanho em
+      # pixels e pela fração de pixels desenhados; sai com código 1 se algum sair em branco.
+      - name: Matriz de DPI (offscreen)
+        run: dotnet run --project TzIsland.csproj -c Release --no-build -- --shot shots/dpi-matrix --matrix --state expanded
+
+      - name: Salvar a matriz de DPI
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dpi-matrix
+          path: shots/dpi-matrix
+          if-no-files-found: warn

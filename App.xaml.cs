@@ -6,6 +6,7 @@ public partial class App : Application
     System.Windows.Forms.NotifyIcon? _tray;
     internal bool RestartForUpdate;   // o app está saindo para o Velopack aplicar a atualização
     int _bench;                       // segundos de medição (--bench); 0 = execução normal
+    (double w, double h)? _benchSize; // tamanho expandido usado só na medição (--size), nunca gravado
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -39,6 +40,7 @@ public partial class App : Application
         AppDomain.CurrentDomain.UnhandledException += (_, ex) => Log.Write(ex.ExceptionObject);
 
         Settings.Load();
+        ApplyBenchSize(e.Args);
         Settings.Changed += OnSettings;
         Svc.Start();
         var win = new IslandWindow();
@@ -60,19 +62,97 @@ public partial class App : Application
     void StartBench(bool expanded)
     {
         Perf.AttachConsole();
-        Perf.Prime();
         if (expanded) IslandWindow.Instance?.OpenPage("home");
-        var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(_bench) };
-        t.Tick += (_, _) =>
+        // A abertura é descartada: o morph da forma (~620 ms) e a cascata dos cartões entregam ~100 quadros
+        // de 30+ ms que mediriam o custo de abrir, não o de ficar aberto. As estatísticas de quadro e a base
+        // de CPU só passam a contar depois disso: piso de 1,5 s e, na expandida, espera o laço parar (assentar
+        // é exatamente o motor deixar de pedir quadros) — com teto para animação desligada ou sempre animando.
+        var clock = Stopwatch.StartNew();
+        double settleSec = 0, openP95 = 0; long openFrames = 0;
+        var settle = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+        settle.Tick += (_, _) =>
         {
-            t.Stop();
-            Perf.Sample();
-            string line = $"bench {_bench}s{(expanded ? " (expandido)" : " (recolhido)")} · {Perf.Line()} · p50 {MotionStats.Percentile(0.5):0.0} ms · quadros {MotionStats.Frames} (longos {MotionStats.LongFrames})";
-            try { Console.WriteLine(line); } catch { }
-            try { File.WriteAllText(Path.Combine(Settings.DataDir, "bench.txt"), line + Environment.NewLine); } catch (Exception ex) { Log.Write(ex); }
-            Shutdown();
+            // Recolhida não há abertura a esperar (e o relógio anima para sempre, então o laço nunca para);
+            // expandida, espera o laço parar: em uma das medições a cascata ainda estava viva aos 1,5 s.
+            double elapsed = clock.Elapsed.TotalSeconds;
+            if (elapsed < (expanded && MotionHost.Running ? BenchSettleMax : BenchSettle)) return;
+            settle.Stop();
+            settleSec = elapsed;
+            if (expanded)
+            {
+                // A abertura não se perde: vira número próprio (custo de animar) em vez de contaminar o repouso.
+                openP95 = MotionStats.Percentile(0.95);
+                openFrames = MotionStats.Frames;
+            }
+            MotionStats.Reset();
+            Perf.Prime();
+            var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(_bench) };
+            t.Tick += (_, _) =>
+            {
+                t.Stop();
+                Perf.Sample();
+                string state = expanded ? (_benchSize is { } b ? $"expandido {b.w:0}x{b.h:0}" : "expandido") : "recolhido";
+                // Sem quadro o p95 é 0 por falta de amostra, não por desempenho: dizer "n/d" evita ler
+                // "p95 0,0" como ótimo e evita usar como gate um número que não existe.
+                string dwell;
+                if (MotionStats.Frames == 0) dwell = "nenhum quadro (p95 n/d)";
+                else
+                {
+                    string longs = MotionStats.LongFrames == 1 ? "1 longo" : $"{MotionStats.LongFrames} longos";
+                    dwell = $"p50 {MotionStats.Percentile(0.5):0.0} · p95 {Perf.P95:0.0} ms · {MotionStats.Frames} quadros ({longs})";
+                }
+                string line = $"bench {_bench}s ({state} · após {settleSec:0.#} s) · CPU {Perf.CpuPercent:0.0}% · RAM {Perf.RamMb:0} MB · repouso: {dwell}";
+                if (openFrames > 0) line += $" · abertura: p95 {openP95:0.0} ms em {openFrames} quadros";
+                // 250 ms é o teto do clamp de dt no MotionHost: um p95 nesse valor não é lentidão do app, é o
+                // vsync parando (tela dormindo, janela ocluída). No recolhido, zero quadro também acusa que
+                // nada foi apresentado no intervalo. Nos dois casos a medição não vale — e é melhor dizer isso
+                // do que entregar um número que parece ótimo.
+                if (Math.Max(Perf.P95, openP95) >= 250 || (!expanded && MotionStats.Frames == 0))
+                    line += " · AVISO: vsync interrompido (tela dormindo/ocluída) — medição inválida, repita com a tela ligada";
+                try { Console.WriteLine(line); } catch { }
+                try { File.WriteAllText(Path.Combine(Settings.DataDir, "bench.txt"), line + Environment.NewLine); } catch (Exception ex) { Log.Write(ex); }
+                Shutdown();
+            };
+            t.Start();
         };
-        t.Start();
+        settle.Start();
+    }
+
+    /// <summary>Piso da espera antes de medir: cobre a animação de abrir em qualquer tamanho.</summary>
+    const double BenchSettle = 1.5;
+    /// <summary>Teto da espera: animação desligada, presa ou algo animando sem parar não podem travar a medição.</summary>
+    const double BenchSettleMax = 3.0;
+
+    /// <summary>
+    /// Tamanho da medição: `--bench 10 --expanded --size max` (900×520), `--size min` (460×240) ou `--size 820x400`.
+    /// Mexe só na cópia em memória dos ajustes — uma medição não pode sobrescrever o layout do usuário. Como roda
+    /// depois do Settings.Load() e antes de a ilha ser criada, a janela já nasce nesse tamanho.
+    /// </summary>
+    void ApplyBenchSize(string[] args)
+    {
+        if (_bench == 0) return;
+        int i = Array.IndexOf(args, "--size");
+        if (i < 0 || i + 1 >= args.Length) return;
+        string v = args[i + 1].Trim().ToLowerInvariant();
+        (double w, double h) size = v switch
+        {
+            "max" => (Placement.ManualMaxWidth, Placement.ManualMaxHeight),
+            "min" => (Placement.ManualMinWidth, Placement.ManualMinHeight),
+            _ => ParseSize(v)
+        };
+        if (size.w <= 0 || size.h <= 0) return;
+        // Os mesmos limites dos campos do modo livre; o Settings.Load() que aplica o piso de 86% já rodou.
+        _benchSize = (Math.Clamp(size.w, Placement.ManualMinWidth, Placement.ManualMaxWidth),
+                      Math.Clamp(size.h, Placement.ManualMinHeight, Placement.ManualMaxHeight));
+        Settings.Current.ExpandedWidth = _benchSize.Value.w;
+        Settings.Current.ExpandedHeight = _benchSize.Value.h;
+
+        static (double, double) ParseSize(string s)
+        {
+            int x = s.IndexOf('x');
+            if (x <= 0) return (0, 0);
+            return double.TryParse(s[..x], out var w) && double.TryParse(s[(x + 1)..], out var h) ? (w, h) : (0, 0);
+        }
     }
 
     /// <summary>Renderiza a ilha em PNG no estado pedido e encerra (ver Tools/Shot.cs).</summary>
@@ -127,13 +207,17 @@ public partial class App : Application
     /// <summary>
     /// Matriz de DPI: um PNG por densidade × estilo, mais um relatório. Fecha o ponto cego que várias
     /// etapas terminaram com "150% e o Clássico não foram inspecionados": agora são 8 casos por comando.
+    /// Roda offscreen (<see cref="IslandWindow.RenderOnly"/>): nada aparece no desktop e a tela não é
+    /// capturada, então serve para CI e para rodar enquanto se trabalha. Cada caso é conferido pelo
+    /// tamanho em pixels e pela fração de pixels desenhados; sai com código 1 se algum sair em branco.
     /// </summary>
     async void RunDpiMatrix(Shot.Args shot)
     {
         var lines = new List<string>
         {
-            $"matriz de DPI · estado {shot.State}{(shot.Page != null ? " · página " + shot.Page : "")} · tamanhos padrão 150x36 / 760x356"
+            $"matriz de DPI · estado {shot.State}{(shot.Page != null ? " · página " + shot.Page : "")} · tamanhos 150x36 / 760x356 · offscreen"
         };
+        int failures = 0;
         try
         {
             foreach (var dpi in Shot.Args.Dpis)
@@ -143,7 +227,9 @@ public partial class App : Application
                     Settings.Current.CollapsedWidth = 150; Settings.Current.CollapsedHeight = 36;
                     Settings.Current.ExpandedWidth = 760; Settings.Current.ExpandedHeight = 356;
                     string mode = style == IslandStyle.Floating ? "flutuante" : "classico";
-                    var win = new IslandWindow();
+                    // Fora da tela: a janela existe para o WPF medir e desenhar no RenderTargetBitmap, mas
+                    // nenhum caso da matriz pisca no monitor de quem está usando o app.
+                    var win = new IslandWindow { RenderOnly = true, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
                     win.Show();
                     await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);   // layout pronto antes de medir
                     if (shot.Page != null) win.ShotPage(shot.Page);
@@ -152,15 +238,22 @@ public partial class App : Application
                     string name = $"dpi{dpi}-{mode}-{shot.State}{(shot.Page != null ? "-" + shot.Page : "")}";
                     var path = Shot.Save((FrameworkElement)win.Content, win.Width, win.Height, shot.Dir, name, dpi / 100.0);
                     int pw = (int)Math.Ceiling(win.Width * dpi / 100), ph = (int)Math.Ceiling(win.Height * dpi / 100);
-                    lines.Add($"{dpi,3}% · {mode,-9} · {win.Width:0}x{win.Height:0} dip · {pw}x{ph} px · {Path.GetFileName(path)}");
+                    var info = Shot.Inspect(path);
+                    // Fundo transparente = a janela foi criada mas nada foi desenhado: o arquivo existir não prova nada.
+                    bool ok = info.Width == pw && info.Height == ph && info.Ink >= 0.05;
+                    if (!ok) failures++;
+                    lines.Add($"{dpi,3}% · {mode,-9} · {win.Width:0}x{win.Height:0} dip · {pw}x{ph} px · tinta {info.Ink:P0} · {Path.GetFileName(path)}{(ok ? "" : "  FALHOU")}");
                     win.Close();
                 }
         }
-        catch (Exception e) { Log.Write(e); lines.Add("erro: " + e.Message); }
+        catch (Exception e) { Log.Write(e); lines.Add("erro: " + e.Message); failures++; }
 
-        try { File.WriteAllLines(Path.Combine(shot.Dir, "dpi-report.txt"), lines); } catch (Exception e) { Log.Write(e); }
+        try { File.WriteAllLines(Path.Combine(shot.Dir, "dpi-report.txt"), lines); } catch (Exception e) { Log.Write(e); failures++; }
         foreach (var l in lines) Log.Write("shot: " + l);
-        Shutdown();
+        if (failures > 0) Log.Write($"shot: matriz falhou em {failures} caso(s)");
+        // Código de saída explícito: é o que o workflow lê. O Main gerado pelo WPF é void, então
+        // Shutdown() sempre sairia com 0 e a matriz nunca falharia no CI.
+        Environment.Exit(failures == 0 ? 0 : 1);
     }
 
     void OnSettings()

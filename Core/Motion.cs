@@ -275,6 +275,15 @@ public static class HitRegion
     /// <summary>Ombro do notch (Clássico), em DIPs: 30% da altura, no máximo 11 px.</summary>
     public static double Ear(double h) => Math.Min(11, Math.Max(0, h * 0.3));
 
+    /// <summary>
+    /// Raio da ilha expandida, em DIPs. Fica aqui (e não na janela) porque a janela usa para desenhar e o
+    /// teste de silhueta precisa do mesmo valor para conferir que a região não corta o que é desenhado.
+    /// </summary>
+    public static double ExpandedRadius(bool floating) => floating ? 36 : 28;
+
+    /// <summary>Raio da ilha recolhida: metade da altura no Flutuante; 55% da altura, até 20, no Clássico.</summary>
+    public static double CollapsedRadius(bool floating, double h) => floating ? h / 2 : Math.Min(20, h * 0.55);
+
     /// <summary>Raio da base do notch, em DIPs — o mesmo limite que o <see cref="NotchGeo"/> aplica ao desenhar.</summary>
     public static double NotchBottom(double radius, double w, double h, double ear)
         => Math.Clamp(Radius(radius, w, h), 0, Math.Max(0, Math.Min((w - 2 * ear) / 2, h - ear)));

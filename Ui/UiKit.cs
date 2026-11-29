@@ -346,6 +346,39 @@ public static class SmoothScroll
     public static ScrollViewer Create(UIElement content)
     {
         var sv = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = content };
+        // O conteúdo de um ScrollViewer continua sendo desenhado FORA da viewport: ao rolar, os pés dos cartões
+        // apareciam por cima do cabeçalho da página e na borda da ilha. O recorte prende o conteúdo à área visível.
+        sv.ClipToBounds = true;
+
+        // Bordas suaves: em vez de a próxima linha de cartões ser cortada a seco, ela some em degradê. Cada
+        // borda só é esmaecida quando existe mais conteúdo para aquele lado (no topo do conteúdo nada é apagado).
+        bool masked = false, maskTop = false, maskBottom = false;
+        void SyncFade()
+        {
+            double h = sv.ActualHeight;
+            bool top = sv.VerticalOffset > 0.5 && sv.ScrollableHeight > 0.5;
+            bool bottom = sv.ScrollableHeight - sv.VerticalOffset > 0.5;
+            if (h < 40 || (!top && !bottom))
+            {
+                if (masked) { sv.OpacityMask = null; masked = false; }
+                maskTop = top; maskBottom = bottom;
+                return;
+            }
+            if (masked && top == maskTop && bottom == maskBottom) return;
+            masked = true; maskTop = top; maskBottom = bottom;
+            double f = Math.Min(14, h * 0.15);
+            var brush = new LinearGradientBrush(new GradientStopCollection
+            {
+                new GradientStop(Color.FromArgb((byte)(top ? 0 : 255), 0, 0, 0), 0),
+                new GradientStop(Colors.Black, top ? f / h : 0),
+                new GradientStop(Colors.Black, bottom ? 1 - f / h : 1),
+                new GradientStop(Color.FromArgb((byte)(bottom ? 0 : 255), 0, 0, 0), 1)
+            }, new Point(0, 0), new Point(0, 1));
+            brush.Freeze();
+            sv.OpacityMask = brush;
+        }
+        sv.SizeChanged += (_, _) => SyncFade();
+        sv.ScrollChanged += (_, _) => SyncFade();
         var sink = new Sink(sv);
 
         sv.PreviewMouseWheel += (_, e) =>

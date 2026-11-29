@@ -34,6 +34,8 @@ public class AppSettings
     public double ExpandedHeight { get; set; } = 356;
     public double CollapsedWidth { get; set; } = 150;
     public double CollapsedHeight { get; set; } = 36;
+    /// <summary>Configurações &gt; Aparência: largura e altura editadas separadamente (em vez do controle proporcional).</summary>
+    public bool ManualSize { get; set; }
     public double Opacity { get; set; } = 0.85;     // transparência do vidro (0.3 a 1)
     public double BlurAmount { get; set; } = 36;    // desfoque do vidro (0 desliga)
     public bool Animations { get; set; } = true;
@@ -218,6 +220,13 @@ public static class Settings
             if (!Current.ExpandOnClick && !Current.ExpandOnHover) Current.ExpandOnClick = true;
             Current.SettingsVersion = 1;
             Save();
+        }
+        // Piso do controle proporcional (86% do padrão). Quem já tinha um tamanho menor salvo abria a ilha com o
+        // conteúdo cortado e um slider marcando 86% enquanto a ilha continuava pequena.
+        if (!Current.ManualSize)
+        {
+            Current.ExpandedWidth = Math.Max(Current.ExpandedWidth, 760 * 0.86);
+            Current.ExpandedHeight = Math.Max(Current.ExpandedHeight, 356 * 0.86);
         }
         // Posição livre que não existe mais (monitor desconectado, coordenada fora da tela): a janela ficaria
         // viva e invisível, e a bandeja pode estar oculta. Volta para o topo antes de qualquer layout.
@@ -405,7 +414,7 @@ public static class Modules
         if (i < 0 || j < 0 || j >= list.Count) return;
         (list[i], list[j]) = (list[j], list[i]);
         Settings.Current.NavOrder = list;
-        Settings.Apply();
+        Settings.Apply(SettingsChange.Modules);
     }
 }
 
@@ -445,7 +454,7 @@ public static class HomeWidgets
         (list[i], list[j]) = (list[j], list[i]);
         Settings.Current.HomeOrder = list;
         CardCatalog.SyncHomeNatives();
-        Settings.Apply();
+        Settings.Apply(SettingsChange.Modules);
     }
 }
 
