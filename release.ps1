@@ -155,6 +155,28 @@ if (-not $token) {
 if ($LASTEXITCODE -ne 0) {
     Fail "falha ao publicar o Release pelo Velopack"
 }
+# ---------------------------------------------------------------- 4b. notas
+# O vpk não aceita texto de release: a descrição é escrita pela API do GitHub.
+# PATCH só existe por id numérico — por tag a API responde 404.
+if ($Notes) {
+    Step "Publicando as notas do Release"
+    $headers = @{
+        Authorization = "Bearer $token"
+        "User-Agent"  = "TzIsland-release"
+        Accept        = "application/vnd.github+json"
+    }
+    try {
+        $releaseId = (Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/tags/$tag" -Headers $headers -Method Get).id
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes((@{ body = $Notes } | ConvertTo-Json -Depth 3))
+        Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/$releaseId" -Method Patch `
+            -Headers $headers -ContentType "application/json; charset=utf-8" -Body $bytes | Out-Null
+        Write-Host "notas publicadas" -ForegroundColor Green
+    }
+    catch {
+        Write-Host "aviso: notas não publicadas ($($_.Exception.Message))" -ForegroundColor Yellow
+    }
+}
+
 # ---------------------------------------------------------------- 5. conferência
 Step "Conferindo o feed publico"
 $feed = "https://github.com/$Repo/releases/latest/download/releases.$Channel.json"
