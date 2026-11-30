@@ -5,6 +5,7 @@ public partial class App : Application
     Mutex? _mutex;
     System.Windows.Forms.NotifyIcon? _tray;
     internal bool RestartForUpdate;   // o app está saindo para o Velopack aplicar a atualização
+    bool _primary;                    // esta é a instância dona da ilha (só ela mexe na marca de abertura)
     int _bench;                       // segundos de medição (--bench); 0 = execução normal
     (double w, double h)? _benchSize; // tamanho expandido usado só na medição (--size), nunca gravado
 
@@ -39,14 +40,51 @@ public partial class App : Application
         DispatcherUnhandledException += (_, ex) => { Log.Write(ex.Exception); ex.Handled = true; };
         AppDomain.CurrentDomain.UnhandledException += (_, ex) => Log.Write(ex.ExceptionObject);
 
-        Settings.Load();
+        // Proteção de abertura: conta a tentativa antes de ler os ajustes. Duas mortes seguidas abrem em modo
+        // seguro, para um valor ruim não trancar o app fora das Configurações para sempre.
+        _primary = true;
+        int bootFails = BootGuard.RegisterAttempt(Settings.DataDir, UpdateService.CurrentText);
+        bool safeMode = e.Args.Contains("--safe-mode") || bootFails >= BootGuard.Limit;
+        if (safeMode) Log.Write($"abertura em modo seguro ({bootFails} tentativas seguidas sem fechar)");
+        Settings.Load(safeMode);
         ApplyBenchSize(e.Args);
         Settings.Changed += OnSettings;
         Svc.Start();
         var win = new IslandWindow();
         win.Show();
+        // Auto-diagnóstico de "a ilha não aparece": um ajuste salvo que impede o desenho (tamanho zero, opacidade
+        // zero, posição fora de todos os monitores) é corrigido na abertura, antes de virar um chamado de suporte.
+        // Roda depois do primeiro layout: antes dele o retângulo e as molas ainda não refletem o que será desenhado,
+        // e um veredito precoce poderia "consertar" uma ilha que estava a caminho da posição certa.
+        // Escondida por tela cheia de propósito não entra: isso é estado do momento, não defeito.
+        Dispatcher.InvokeAsync(() =>
+        {
+            var ilha = win.Health();
+            Log.Write("abertura: " + win.Describe() + " · " + ilha.Text);
+            if (ilha.Visible || !ilha.Fixable) return;
+            if (win.Fix(ilha))
+                Hub.Notify("TzIsland", "A ilha estava escondida", $"Ela estava {ilha.Text} — já corrigi.",
+                    important: true, bypassDnd: true);
+        }, System.Windows.Threading.DispatcherPriority.Loaded);
         Ipc.StartServer(m => Dispatcher.Invoke(() => Hub.HandleIpc(m)));
         SetupTray();
+        // Erro repetido deixa de degradar em silêncio: avisa na ilha e aponta o caminho do relatório.
+        // No máximo 3 avisos por sessão — uma tempestade de erros não pode virar uma tempestade de banners.
+        int errorAlerts = 0;
+        Diagnostics.Recurring += (sig, n) =>
+        {
+            if (errorAlerts++ >= 3) return;
+            Hub.Notify("TzIsland", "Algo está falhando em segundo plano",
+                $"{n}× {sig}. Configurações → Diagnóstico → Copiar relatório.", important: true, bypassDnd: true);
+        };
+        if (safeMode)
+            Hub.Notify("TzIsland", "Aberto em modo seguro",
+                "O app fechou sozinho duas vezes seguidas. Abri com ajustes padrão; os anteriores estão em settings.bad.json.",
+                true, bypassDnd: true);
+        // Depois de 15 s de vida a abertura conta como boa: o marcador deixa de acusar esta sessão.
+        var bootT = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
+        bootT.Tick += (_, _) => { bootT.Stop(); BootGuard.Healthy(Settings.DataDir); };
+        bootT.Start();
         if (Settings.Current.StartWithWindows != Autostart.IsOn()) Autostart.Set(Settings.Current.StartWithWindows);
         if (cli != null) Hub.HandleIpc(cli);
         // Proteção contra esquecimento: um zip por dia, sem bloquear a abertura.
@@ -72,10 +110,11 @@ public partial class App : Application
         var settle = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         settle.Tick += (_, _) =>
         {
-            // Recolhida não há abertura a esperar (e o relógio anima para sempre, então o laço nunca para);
-            // expandida, espera o laço parar: em uma das medições a cascata ainda estava viva aos 1,5 s.
+            // Espera o laço parar (assentar é exatamente o motor deixar de pedir quadros), com piso de 1,5 s:
+            // em uma das medições a cascata ainda estava viva nesse momento. O recolhido deixou de animar em
+            // repouso (LED ocioso imóvel), então os dois estados assentam.
             double elapsed = clock.Elapsed.TotalSeconds;
-            if (elapsed < (expanded && MotionHost.Running ? BenchSettleMax : BenchSettle)) return;
+            if (elapsed < (MotionHost.Running ? BenchSettleMax : BenchSettle)) return;
             settle.Stop();
             settleSec = elapsed;
             if (expanded)
@@ -101,13 +140,18 @@ public partial class App : Application
                     string longs = MotionStats.LongFrames == 1 ? "1 longo" : $"{MotionStats.LongFrames} longos";
                     dwell = $"p50 {MotionStats.Percentile(0.5):0.0} · p95 {Perf.P95:0.0} ms · {MotionStats.Frames} quadros ({longs})";
                 }
+                // Trabalho por quadro ao lado do intervalo: o intervalo depende do monitor e do vsync; o trabalho
+                // é o que uma mudança de código muda. Sem ele, "p95 12 ms" não distingue app pesado de tela de 144 Hz.
                 string line = $"bench {_bench}s ({state} · após {settleSec:0.#} s) · CPU {Perf.CpuPercent:0.0}% · RAM {Perf.RamMb:0} MB · repouso: {dwell}";
+                if (MotionStats.Frames > 0) line += $" · trabalho p95 {MotionStats.WorkPercentile(0.95):0.00} ms · {MotionHost.SinksCount} consumidor(es): {MotionHost.Active}";
                 if (openFrames > 0) line += $" · abertura: p95 {openP95:0.0} ms em {openFrames} quadros";
                 // 250 ms é o teto do clamp de dt no MotionHost: um p95 nesse valor não é lentidão do app, é o
                 // vsync parando (tela dormindo, janela ocluída). No recolhido, zero quadro também acusa que
                 // nada foi apresentado no intervalo. Nos dois casos a medição não vale — e é melhor dizer isso
                 // do que entregar um número que parece ótimo.
-                if (Math.Max(Perf.P95, openP95) >= 250 || (!expanded && MotionStats.Frames == 0))
+                // No recolhido, zero quadro só acusa defeito se havia alguém pedindo quadro: sem consumidor o
+                // repouso é o laço desligado (Etapa 36), não o vsync parado.
+                if (Math.Max(Perf.P95, openP95) >= 250 || (!expanded && MotionStats.Frames == 0 && MotionHost.SinksCount > 0))
                     line += " · AVISO: vsync interrompido (tela dormindo/ocluída) — medição inválida, repita com a tela ligada";
                 try { Console.WriteLine(line); } catch { }
                 try { File.WriteAllText(Path.Combine(Settings.DataDir, "bench.txt"), line + Environment.NewLine); } catch (Exception ex) { Log.Write(ex); }
@@ -283,6 +327,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        if (_primary) BootGuard.Healthy(Settings.DataDir);   // fechou normalmente: a próxima abertura começa limpa
         try { _tray?.Dispose(); _mutex?.ReleaseMutex(); } catch { }   // mutex é do thread da UI: soltar aqui, nunca dentro do Task.Run
         // A atualização é aplicada AQUI, de forma síncrona, antes de qualquer espera. Com OnExit
         // async void o processo podia encerrar no primeiro await e o Velopack nunca recebia o apply

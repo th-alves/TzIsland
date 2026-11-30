@@ -136,8 +136,11 @@ public static class Ipc
         {
             try
             {
+                // `CurrentUserOnly`: só processos deste usuário podem falar com a ilha. Sem isso a proteção
+                // ficaria por conta da DACL padrão do token, que varia com políticas da máquina — e quem
+                // conectasse poderia trocar volume, abrir páginas e forjar notificações.
                 using var s = new NamedPipeServerStream(PipeName, PipeDirection.In, Workers,
-                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 await s.WaitForConnectionAsync();
                 using var r = new StreamReader(s);
                 var line = await r.ReadLineAsync();

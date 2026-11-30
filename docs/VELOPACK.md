@@ -49,8 +49,39 @@ Próxima versão = aumentar `<Version>` no `.csproj`, repetir o passo 2 e public
 Repositório privado: defina `TZISLAND_GH_TOKEN` (token com leitura de Releases) antes de abrir o app.
 
 ## 5. Testar o fluxo de atualização
-Instale a 2.4.0 pelo Setup, publique um Release 2.4.1 e use Configurações > Atualizações > "Verificar agora"
+Instale a versão anterior pelo Setup, publique o Release novo e use Configurações > Atualizações > "Verificar agora"
 (ou espere o intervalo). O app baixa, avisa na ilha e aplica em "Atualizar agora" ou ao reabrir.
+
+O que precisa ser conferido, na ordem (é o caminho que todo usuário existente percorre):
+
+1. **Verificação**: "Nova versão X disponível" e o download chega a 100%.
+2. **Aplicação**: "Atualizar agora" reinicia o app e a versão mostrada em Configurações muda.
+3. **Delta**: a mesma atualização partindo de uma instalação da versão imediatamente anterior deve baixar
+   o delta (poucos MB), não o pacote cheio (~70 MB). O log do Velopack (`%LocalAppData%\TzIsland\packages`)
+   mostra qual pacote foi usado.
+4. **Dados intactos**: notas, tarefas, layout e fixados continuam iguais depois do reinício.
+5. **Sem laço**: a próxima verificação diz "Você está na versão mais recente" e não baixa nada de novo.
+
+Uma máquina limpa (ou outra conta do Windows) é o jeito honesto de fazer esse teste: a instalação de
+desenvolvimento não é Velopack e as atualizações ficam desativadas nela.
+
+## 6. Voltar de versão (rollback)
+
+São dois caminhos, para dois problemas diferentes:
+
+**a) Uma pessoa voltou de uma versão ruim.** Configurações > Atualizações > **Voltar para a versão X**
+(aparece quando o app sabe de onde veio). O app baixa o pacote cheio daquela versão direto do Release,
+confere o pacote, apaga o pacote mais novo que estivesse baixado e aplica no fechamento. A versão de onde
+se voltou fica **retida** (`UpdateHoldVersion` no `settings.json`), senão a próxima verificação a aplicaria
+de novo em minutos. "Retomar atualizações" libera a pausa; uma versão mais nova que a retida passa sozinha.
+
+**b) O release inteiro está ruim.** Publique a versão boa como o Release mais recente (uma tag nova, por
+exemplo `v3.5.1`, com o código da versão anterior). O app tem `AllowVersionDowngrade`, então ele aceita a
+versão menor, avisa "A versão atual foi retirada: voltando para a X" e aplica pelo caminho normal de
+atualização — o mesmo que já foi testado. É o caminho para todo mundo de uma vez; o (a) é para quem quer
+sair antes.
+
+O botão (a) não aparece em build de desenvolvimento nem quando não há versão anterior registrada.
 
 ## Desinstalar
 Configurações do Windows > Aplicativos > TzIsland (o Velopack remove a instalação; `%AppData%\TzIsland`

@@ -1,5 +1,6 @@
 using System.Reflection;
 using Velopack;
+using Velopack.Locators;
 using Velopack.Sources;
 
 namespace TzIsland;
@@ -14,10 +15,15 @@ public sealed class UpdateService
     // Repositório de onde saem os Releases (público; privado funciona com token em TZISLAND_GH_TOKEN)
     const string RepoUrl = "https://github.com/th-alves/TzIsland";
     const string TokenVar = "TZISLAND_GH_TOKEN";
+    // Id do `vpk pack -u`: é o prefixo dos pacotes (TzIsland-3.4.0-full.nupkg)
+    const string PackId = "TzIsland";
+    const string Channel = "win";
 
     readonly DispatcherTimer _t = new();
     UpdateManager? _mgr;
     UpdateInfo? _pending;
+    /// <summary>Pacote escolhido para aplicar no fechamento: a atualização pendente ou o pacote da versão anterior.</summary>
+    VelopackAsset? _apply;
     bool _busy;
 
     public static Version Current => Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 0, 0);
@@ -33,11 +39,20 @@ public sealed class UpdateService
     public string Status { get; private set; } = "";
     public event Action? Changed;
 
+    /// <summary>Destino do "Voltar para a versão anterior"; null quando não há uma anterior mais antiga registrada.</summary>
+    public string? RollbackVersion
+        => IsInstalled ? UpdatePlan.RollbackTarget(Settings.Current.PreviousVersion, CurrentText) : null;
+
     public void Start()
     {
+        NoteRun();
         try
         {
-            _mgr = new UpdateManager(new GithubSource(RepoUrl, Environment.GetEnvironmentVariable(TokenVar), false));
+            // AllowVersionDowngrade: um release pode ser retirado publicando-se a versão boa como mais
+            // recente; sem esta opção o app instalado ignoraria a versão menor e ninguém voltaria.
+            _mgr = new UpdateManager(
+                new GithubSource(RepoUrl, Environment.GetEnvironmentVariable(TokenVar), false),
+                new UpdateOptions { AllowVersionDowngrade = true });
             IsInstalled = _mgr.IsInstalled;
             if (!IsInstalled) { SetStatus("Modo desenvolvimento (sem instalação Velopack) — atualizações só na versão instalada."); return; }
             if (_mgr.UpdatePendingRestart is { } p) SetStatus($"Atualização {p.Version} baixada: será aplicada ao reiniciar o app.");
@@ -50,6 +65,19 @@ public sealed class UpdateService
         var first = new DispatcherTimer { Interval = TimeSpan.FromSeconds(25) };
         first.Tick += async (_, _) => { first.Stop(); await CheckAsync(false); };
         first.Start();
+    }
+
+    /// <summary>
+    /// Guarda a versão que abriu agora. É o que revela "acabei de atualizar" (e dá ao "Voltar" um destino
+    /// que existe de verdade) — sem isso o app não sabia de onde tinha vindo.
+    /// </summary>
+    void NoteRun()
+    {
+        var cur = CurrentText;
+        if (Settings.Current.LastRunVersion == cur) return;
+        if (Settings.Current.LastRunVersion.Length > 0) Settings.Current.PreviousVersion = Settings.Current.LastRunVersion;
+        Settings.Current.LastRunVersion = cur;
+        Settings.Save();
     }
 
     public void ApplyInterval()
@@ -74,20 +102,40 @@ public sealed class UpdateService
             if (info == null) { Available = false; _pending = null; SetStatus($"Você está na versão mais recente ({CurrentText})."); return; }
 
             var tag = info.TargetFullRelease.Version.ToString();
+
+            // O usuário voltou desta versão de propósito: oferecê-la de novo desfaria a volta no minuto seguinte.
+            if (UpdatePlan.IsHeld(tag, Settings.Current.UpdateHoldVersion))
+            {
+                Available = false; _pending = null;
+                SetStatus($"Atualizações pausadas: você voltou da versão {Settings.Current.UpdateHoldVersion}. Use \"Retomar atualizações\" para voltar a receber novidades.");
+                return;
+            }
+
             Available = true; _pending = info; LatestTag = tag;
             Notes = (info.TargetFullRelease.NotesMarkdown ?? "").Trim();
             if (Notes.Length > 400) Notes = Notes[..400] + "…";
-            SetStatus($"Nova versão disponível: {tag} (você está na {CurrentText}).");
+            SetStatus(info.IsDowngrade
+                ? $"A versão {CurrentText} foi retirada: voltando para a {tag}."
+                : $"Nova versão disponível: {tag} (você está na {CurrentText}).");
 
             // Baixa já em segundo plano; aplicar é no próximo reinício (ou em "Atualizar agora")
             SetStatus($"Baixando {tag}…");
             await mgr.DownloadUpdatesAsync(info, p => { if (p % 10 == 0) SetStatus($"Baixando {tag}… {p}%"); });
+
+            // Chegou uma versão mais nova que a fixada: a pausa cumpriu o papel e sai do caminho.
+            if (Settings.Current.UpdateHoldVersion.Length > 0 && !UpdatePlan.IsHeld(tag, Settings.Current.UpdateHoldVersion))
+            {
+                Settings.Current.UpdateHoldVersion = "";
+                Settings.Save();
+            }
+
             SetStatus($"Versão {tag} baixada: aplique em \"Atualizar agora\" ou ao fechar o app.");
 
             if (Settings.Current.UpdateNotifiedTag != tag)
             {
                 Settings.Current.UpdateNotifiedTag = tag; Settings.Save();
-                Hub.Notify("Atualização", $"Nova versão {tag} disponível", "Toque para atualizar o TzIsland agora", true, bypassDnd: true);
+                Hub.Notify("Atualização", info.IsDowngrade ? $"Voltando para a versão {tag}" : $"Nova versão {tag} disponível",
+                    info.IsDowngrade ? "Toque para voltar agora" : "Toque para atualizar o TzIsland agora", true, bypassDnd: true);
             }
         }
         catch (Exception e) { Log.Write("update: " + e.Message); SetStatus("Não foi possível verificar (sem conexão?)."); }
@@ -116,10 +164,114 @@ public sealed class UpdateService
         }
     }
 
+    /// <summary>
+    /// "Voltar para a versão anterior": baixa o pacote cheio daquela versão, deixa-o na pasta de pacotes do
+    /// Velopack e aplica no fechamento. O Velopack não oferece isso pela fonte (o feed só aponta para a mais
+    /// recente), então o pacote vem direto do Release da versão anterior.
+    /// </summary>
+    public async Task RollbackAsync()
+    {
+        if (_mgr is not { IsInstalled: true }) { SetStatus("Modo desenvolvimento (sem instalação Velopack) — não há versão para onde voltar."); return; }
+        var target = RollbackVersion;
+        if (target == null) { SetStatus("Não há versão anterior registrada para voltar."); return; }
+        if (_busy) return;
+
+        _busy = true;
+        string? partial = null;
+        try
+        {
+            var dir = VelopackLocator.Current.PackagesDir;
+            if (string.IsNullOrEmpty(dir)) throw new InvalidOperationException("pasta de pacotes indisponível");
+            Directory.CreateDirectory(dir);
+
+            // O nome do arquivo vira o nome do pacote dentro do Velopack (VelopackAsset.FileName), então o
+            // download acontece na pasta temporária já com o nome definitivo: um .nupkg pela metade nunca
+            // aparece na pasta de pacotes, onde a próxima abertura poderia tentar aplicá-lo.
+            var name = UpdatePlan.PackageName(PackId, target);
+            partial = Path.Combine(Path.GetTempPath(), "TzIsland-rollback", name);
+            Directory.CreateDirectory(Path.GetDirectoryName(partial)!);
+            var url = UpdatePlan.PackageUrl(RepoUrl, PackId, target);
+            SetStatus($"Baixando a versão {target}…");
+
+            using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(20) })
+            using (var src = await http.GetStreamAsync(url))
+            using (var dst = File.Create(partial))
+            {
+                var buffer = new byte[81920];
+                long read, total = 0; var lastMb = 0L;
+                while ((read = await src.ReadAsync(buffer)) > 0)
+                {
+                    await dst.WriteAsync(buffer.AsMemory(0, (int)read));
+                    total += read;
+                    if (total / (10L << 20) != lastMb) { lastMb = total / (10L << 20); SetStatus($"Baixando a versão {target}… {lastMb * 10} MB"); }
+                }
+            }
+
+            // Confere o que chegou antes de trocar arquivos: um download truncado deixaria o app sem versão para abrir.
+            var asset = await VelopackAsset.FromNupkgGenerateChecksumAsync(partial);
+            if (!string.Equals(asset.PackageId, PackId, StringComparison.OrdinalIgnoreCase) ||
+                !UpdatePlan.TryParse(target, out var wanted) ||
+                !UpdatePlan.TryParse(asset.Version.ToString(), out var got) || got != wanted)
+                throw new InvalidDataException($"o pacote baixado é {asset.PackageId} {asset.Version}, não {PackId} {target}");
+
+            // Integridade: o arquivo tem de ser exatamente o que aquele Release publica. Este pacote é aplicado
+            // sobre a instalação; confiar só no TLS deixaria um proxy com CA própria reescrever o que chega.
+            SetStatus($"Conferindo a versão {target}…");
+            using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(1) })
+            {
+                var feed = await http.GetStringAsync(UpdatePlan.FeedUrl(RepoUrl, Channel, target));
+                if (!UpdatePlan.TryPickFullAsset(feed, PackId, target, out var published))
+                    throw new InvalidDataException("o Release daquela versão não publica o pacote cheio");
+                if (published.Size > 0 && asset.Size != published.Size)
+                    throw new InvalidDataException($"o pacote tem {asset.Size} bytes, o Release diz {published.Size}");
+                if (!UpdatePlan.Matches(published, asset.SHA256, asset.SHA1))
+                    throw new InvalidDataException("o checksum do pacote não bate com o do Release");
+            }
+
+            var final = Path.Combine(dir, name);
+            File.Move(partial, final, true);
+            partial = null;
+
+            // Se a versão nova já estava baixada, ela seria aplicada na próxima abertura (SetAutoApplyOnStartup)
+            // e desfaria a volta antes de o usuário ver a versão antiga.
+            if (_mgr.UpdatePendingRestart is { } pending)
+            {
+                try { if (pending.FileName is { Length: > 0 } f) File.Delete(Path.Combine(dir, f)); }
+                catch (Exception e) { Log.Write("update rollback cleanup: " + e.Message); }
+            }
+
+            Settings.Current.UpdateHoldVersion = CurrentText;
+            Settings.Save();
+
+            _apply = asset;
+            _pending = null;
+            Hub.Notify("Atualização", $"Voltando para a versão {target}", "O TzIsland vai reiniciar sozinho.", false, bypassDnd: true);
+            if (Application.Current is App app) app.RestartForUpdate = true;
+            Application.Current.Shutdown();
+        }
+        catch (Exception e)
+        {
+            Log.Write("update rollback: " + e.Message);
+            SetStatus("Não foi possível voltar de versão (sem conexão?).");
+            if (partial is not null) { try { File.Delete(partial); } catch { } }
+            OpenPage();
+        }
+        finally { _busy = false; }
+    }
+
+    /// <summary>"Retomar atualizações": solta a versão de onde o usuário voltou e verifica de novo.</summary>
+    public void ResumeUpdates()
+    {
+        if (Settings.Current.UpdateHoldVersion.Length == 0) return;
+        Settings.Current.UpdateHoldVersion = "";
+        Settings.Save();
+        _ = CheckAsync(true);
+    }
+
     /// <summary>Chamado no OnExit: a troca de arquivos acontece depois que o app fecha.</summary>
     public void ApplyAndRestart()
     {
-        try { _mgr?.ApplyUpdatesAndRestart(_pending?.TargetFullRelease); }
+        try { _mgr?.ApplyUpdatesAndRestart(_apply ?? _pending?.TargetFullRelease); }
         catch (Exception e) { Log.Write("update apply: " + e.Message); }
     }
 

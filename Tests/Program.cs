@@ -46,6 +46,10 @@ static class Program
         ShotInk();
         PlacementTests();
         FitSizes();
+        UpdatePlanTests();
+        BootGuardTests();
+        ErrorAlertTests();
+        IslandHealthTests();
         Console.WriteLine($"\n{_pass} passaram, {_fail} falharam");
         return _fail == 0 ? 0 : 1;
     }
@@ -626,6 +630,119 @@ static class Program
         var jaCabe = new AppSettings { ManualSize = true, ExpandedWidth = 600, ExpandedHeight = 300, CollapsedWidth = 200, CollapsedHeight = 36 };
         changed = TzIsland.Placement.FitManualSizes(jaCabe, new Int32Rect(0, 0, 1920, 1080), 1);
         Check("sem excesso, nada muda e devolve false", !changed && jaCabe.ExpandedWidth == 600);
+    }
+
+    static void UpdatePlanTests()
+    {
+        Console.WriteLine("volta de versão");
+
+        Check("lê versão de três números", TzIsland.UpdatePlan.TryParse("3.4.0", out var v) && v == new Version(3, 4, 0));
+        Check("aceita o prefixo v da tag", TzIsland.UpdatePlan.TryParse("v3.3.0", out v) && v == new Version(3, 3, 0));
+        Check("dois números valem como zero no terceiro", TzIsland.UpdatePlan.TryParse("3.4", out v) && v == new Version(3, 4, 0));
+        Check("texto qualquer não vira versão", !TzIsland.UpdatePlan.TryParse("mais recente", out _));
+        Check("vazio não vira versão", !TzIsland.UpdatePlan.TryParse("", out _));
+
+        Check("volta leva para a versão anterior", TzIsland.UpdatePlan.RollbackTarget("3.3.0", "3.4.0") == "3.3.0");
+        Check("sem anterior registrada não há volta", TzIsland.UpdatePlan.RollbackTarget("", "3.4.0") == null);
+        Check("anterior igual à atual não há volta", TzIsland.UpdatePlan.RollbackTarget("3.4.0", "3.4.0") == null);
+        Check("depois de voltar, o botão não sobe sozinho", TzIsland.UpdatePlan.RollbackTarget("3.4.0", "3.3.0") == null);
+
+        Check("a versão de onde voltou fica retida", TzIsland.UpdatePlan.IsHeld("3.4.0", "3.4.0"));
+        Check("uma versão anterior à retida também fica", TzIsland.UpdatePlan.IsHeld("3.3.9", "3.4.0"));
+        Check("uma versão mais nova passa pela pausa", !TzIsland.UpdatePlan.IsHeld("3.4.1", "3.4.0"));
+        Check("sem pausa, nada é retido", !TzIsland.UpdatePlan.IsHeld("3.4.1", ""));
+
+        Check("o pacote cheio tem o nome do vpk", TzIsland.UpdatePlan.PackageName("TzIsland", "3.3.0") == "TzIsland-3.3.0-full.nupkg");
+        Check("o endereço aponta para o Release daquela versão",
+            TzIsland.UpdatePlan.PackageUrl("https://github.com/th-alves/TzIsland", "TzIsland", "3.3.0")
+            == "https://github.com/th-alves/TzIsland/releases/download/v3.3.0/TzIsland-3.3.0-full.nupkg");
+        Check("barra sobrando no repositório não duplica",
+            TzIsland.UpdatePlan.PackageUrl("https://github.com/th-alves/TzIsland/", "TzIsland", "3.3.0")
+            == "https://github.com/th-alves/TzIsland/releases/download/v3.3.0/TzIsland-3.3.0-full.nupkg");
+        Check("o feed fica no Release daquela versão",
+            TzIsland.UpdatePlan.FeedUrl("https://github.com/th-alves/TzIsland", "win", "3.3.0")
+            == "https://github.com/th-alves/TzIsland/releases/download/v3.3.0/releases.win.json");
+
+        const string feed = """
+            {"Assets":[
+              {"PackageId":"TzIsland","Version":"3.3.0","Type":"Full","FileName":"TzIsland-3.3.0-full.nupkg","SHA1":"AA","SHA256":"BB","Size":72432144},
+              {"PackageId":"TzIsland","Version":"3.3.0","Type":"Delta","FileName":"TzIsland-3.3.0-delta.nupkg","SHA1":"CC","SHA256":"DD","Size":1743200}]}
+            """;
+        Check("o feed entrega o pacote cheio, não o delta",
+            TzIsland.UpdatePlan.TryPickFullAsset(feed, "TzIsland", "3.3.0", out var chosen)
+            && chosen.FileName == "TzIsland-3.3.0-full.nupkg" && chosen.Sha256 == "BB" && chosen.Size == 72432144);
+        Check("versão errada não acha pacote", !TzIsland.UpdatePlan.TryPickFullAsset(feed, "TzIsland", "3.4.0", out _));
+        Check("json quebrado não derruba a leitura", !TzIsland.UpdatePlan.TryPickFullAsset("{nada", "TzIsland", "3.3.0", out _));
+        Check("checksum bate sem diferenciar maiúsculas", TzIsland.UpdatePlan.Matches(chosen, "bb", null));
+        Check("checksum diferente reprova", !TzIsland.UpdatePlan.Matches(chosen, "XX", null));
+    }
+
+    static void BootGuardTests()
+    {
+        Console.WriteLine("proteção de abertura");
+        var dir = Path.Combine(Path.GetTempPath(), "tzisland-boot-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Check("sem marca, nenhuma morte contada", TzIsland.BootGuard.Fails(dir) == 0);
+            Check("primeira abertura conta 1", TzIsland.BootGuard.RegisterAttempt(dir, "3.4.0") == 1);
+            Check("segunda abertura conta 2", TzIsland.BootGuard.RegisterAttempt(dir, "3.4.0") == 2);
+            Check("no limite, o modo seguro entra", TzIsland.BootGuard.Fails(dir) >= TzIsland.BootGuard.Limit);
+            TzIsland.BootGuard.Healthy(dir);
+            Check("abertura saudável limpa a marca", TzIsland.BootGuard.Fails(dir) == 0);
+            File.WriteAllText(TzIsland.BootGuard.StatePath(dir), "lixo");
+            Check("marca ilegível não bloqueia o app", TzIsland.BootGuard.Fails(dir) == 0);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    static void ErrorAlertTests()
+    {
+        Console.WriteLine("erro recorrente e relatório");
+        TzIsland.Diagnostics.Clear();
+        int fired = 0; string? last = null; int lastCount = 0;
+        Action<string, int> h = (s, n) => { fired++; last = s; lastCount = n; };
+        TzIsland.Diagnostics.Recurring += h;
+        try
+        {
+            for (int i = 0; i < TzIsland.Diagnostics.RecurringThreshold - 1; i++)
+                TzIsland.Diagnostics.Record(new IOException("disco cheio"));
+            Check("erro isolado não interrompe o usuário", fired == 0);
+            TzIsland.Diagnostics.Record(new IOException("disco cheio"));
+            Check("erro repetido avisa uma vez",
+                fired == 1 && last!.Contains("IOException") && lastCount == TzIsland.Diagnostics.RecurringThreshold);
+            TzIsland.Diagnostics.Record(new IOException("disco cheio"));
+            Check("o mesmo problema não avisa de novo", fired == 1);
+        }
+        finally { TzIsland.Diagnostics.Recurring -= h; }
+
+        var url = TzIsland.Diagnostics.OpenIssueUrl(new string('x', 9000));
+        Check("link da issue cabe numa URL", url.Length < 12000);
+        Check("link da issue aponta para o formulário", url.StartsWith(TzIsland.Diagnostics.IssueUrl + "?title="));
+        var caminho = TzIsland.Diagnostics.Sanitize(@"falhou em C:\Users\Fulano\AppData\log.txt agora");
+        Check("caminho do computador sai do relatório", caminho.Contains("<caminho>") && !caminho.Contains("Fulano"));
+        TzIsland.Diagnostics.Clear();
+    }
+
+    static void IslandHealthTests()
+    {
+        Console.WriteLine("a ilha não aparece");
+        var tela = new[] { new Int32Rect(0, 0, 1920, 1080) };
+        Check("ilha visível não acusa problema",
+            TzIsland.IslandHealth.Check(860, 20, 200, 36, true, false, tela).Visible);
+        var zero = TzIsland.IslandHealth.Check(860, 20, 0, 0, true, false, tela);
+        Check("tamanho zero é diagnosticado e consertável",
+            zero.Cause == TzIsland.IslandHealth.Cause.ZeroSize && zero.Fixable);
+        var fora = TzIsland.IslandHealth.Check(4000, 3000, 200, 36, true, false, tela);
+        Check("fora da tela é diagnosticado", fora.Cause == TzIsland.IslandHealth.Cause.OffScreen && fora.Fixable);
+        var meio = TzIsland.IslandHealth.Check(1810, 20, 200, 36, true, false, tela);
+        Check("meio para fora ainda conta como visível", meio.Visible);
+        var cheia = TzIsland.IslandHealth.Check(860, 20, 200, 36, false, true, tela);
+        Check("tela cheia explica a ausência sem conserto automático",
+            cheia.Cause == TzIsland.IslandHealth.Cause.Hidden && !cheia.Fixable);
+        Check("janela oculta também é diagnosticada",
+            TzIsland.IslandHealth.Check(860, 20, 200, 36, false, false, tela).Cause == TzIsland.IslandHealth.Cause.Hidden);
+        Check("sem lista de monitores não vira alarme falso",
+            TzIsland.IslandHealth.Check(860, 20, 200, 36, true, false, Array.Empty<Int32Rect>()).Visible);
     }
 
     static void PlacementTests()
