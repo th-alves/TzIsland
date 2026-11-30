@@ -75,7 +75,7 @@ public sealed class IslandWindow : Window
     readonly Canvas _carry = new() { IsHitTestVisible = false };
 
     // Mini (collapsed pill)
-    // Pílula recolhida: apenas um LED à direita que pulsa (laranja = ocioso, verde = ativo).
+    // Pílula recolhida: apenas um LED à direita (laranja = ocioso, imóvel; verde = ativo, respirando).
     // O brilho é um gradiente radial (barato); efeitos de sombra reprocessados a cada frame deixavam a animação travada.
     sealed class Led : Grid
     {
@@ -319,7 +319,21 @@ public sealed class IslandWindow : Window
         _hoverT.Tick += (_, _) => { _hoverT.Stop(); if (S.ExpandOnHover && CursorOnIsland()) Expand(); };
         _hereT.Tick += (_, _) => WatchCursor();
         _collapseT.Tick += OnCollapseTick;
-        _bannerT.Tick += (_, _) => { _bannerT.Stop(); if (_st == St.Banner && !CursorOnIsland()) SetState(St.Collapsed); };
+        // O balão não pode viver até o clique. O tique era único e desistia quando o cursor estava sobre a ilha —
+        // e é exatamente isso que acontece ao acompanhar um download: o balão nasce embaixo do ponteiro e ficava
+        // para sempre. Agora ele tenta de novo e tem teto.
+        _bannerT.Tick += (_, _) =>
+        {
+            _bannerT.Stop();
+            if (_st != St.Banner) return;
+            if (CursorOnIsland() && DateTime.Now < _bannerHoldUntil)
+            {
+                _bannerT.Interval = TimeSpan.FromMilliseconds(700);
+                _bannerT.Start();
+                return;
+            }
+            SetState(St.Collapsed);
+        };
         _previewT.Tick += (_, _) => { _previewT.Stop(); if (_st == St.Expanded && !CursorOnIsland()) Collapse(); };
         _hudT.Tick += (_, _) => { _hudT.Stop(); FadeHud(false); };
         Action onRefresh = () => Dispatcher.InvokeAsync(RefreshMini); _onRefresh = onRefresh;
@@ -822,6 +836,84 @@ public sealed class IslandWindow : Window
             St.Collapsed => (Math.Max(1, S.CollapsedWidth), Math.Max(1, S.CollapsedHeight)),
             _ => (Math.Max(1, _w.Value), Math.Max(1, _h.Value)),
         };
+    }
+
+    /// <summary>
+    /// Retrato do que pode fazer a ilha sumir, para Configurações → Diagnóstico e para o aviso de abertura.
+    /// Usa o retângulo da ilha (não o da janela, que inclui o halo) convertido para pixels de tela: é ele que o
+    /// usuário procura no monitor.
+    /// </summary>
+    public IslandHealth.Verdict Health()
+    {
+        try
+        {
+            if (_hwnd == IntPtr.Zero) return new IslandHealth.Verdict(IslandHealth.Cause.None, "janela ainda não criada");
+            if (!Native.GetWindowRect(_hwnd, out var rc)) return new IslandHealth.Verdict(IslandHealth.Cause.None, "sem retângulo de janela");
+            var screens = System.Windows.Forms.Screen.AllScreens
+                .Select(s => new System.Windows.Int32Rect(s.Bounds.X, s.Bounds.Y, s.Bounds.Width, s.Bounds.Height))
+                .ToList();
+            // Retângulo FÍSICO da janela e DPI do monitor em que ela está. Multiplicar Left/Top (DIP) pelo DPI da
+            // janela erra quando ela está meio em cada monitor — e um erro de 1,5× viraria "fora da tela" (com
+            // conserto e aviso) numa máquina com escalas diferentes. Só o offset da ilha dentro da janela precisa
+            // de DPI, e ele é uma faixa pequena.
+            double dpi = Native.ScaleFor(System.Windows.Forms.Screen.FromHandle(_hwnd).Bounds) ?? VisualTreeHelper.GetDpi(this).DpiScaleX;
+            var (iw, ih) = IslandDip();
+            double iwpx = iw * dpi, ihpx = ih * dpi;
+            double left = rc.Left + (rc.Right - rc.Left - iwpx) / 2, top = rc.Top + _island.Margin.Top * dpi;
+            return IslandHealth.Check(left, top, iwpx, ihpx, IsVisible,
+                _noExpand && Visibility != Visibility.Visible, screens);
+        }
+        catch (Exception e)
+        {
+            Log.Write(e);
+            return new IslandHealth.Verdict(IslandHealth.Cause.None, "não foi possível conferir a ilha");
+        }
+    }
+
+    /// <summary>Uma linha para o relatório: onde a ilha está, em que monitor e em que modo.</summary>
+    public string Describe()
+    {
+        try
+        {
+            var screens = System.Windows.Forms.Screen.AllScreens;
+            if (screens.Length == 0) return "ilha: nenhum monitor";
+            int mi = Math.Clamp(S.Monitor, 0, screens.Length - 1);
+            var b = screens[mi].Bounds;
+            string state = Visibility != Visibility.Visible ? " · oculta" : _st == St.Expanded ? " · aberta" : " · recolhida";
+            // O retângulo da ilha, não o da janela: o canvas do halo (880×444) não é o que o usuário procura na tela.
+            var (iw, ih) = IslandDip();
+            double l = Left + (Width - iw) / 2, t = Top + _island.Margin.Top;
+            return $"ilha em ({l:0},{t:0}) {iw:0}×{ih:0} DIP · monitor {mi + 1}/{screens.Length} {b.Width}×{b.Height} · {S.Anchor}{state}";
+        }
+        catch (Exception e) { Log.Write(e); return "ilha: estado indisponível"; }
+    }
+
+    /// <summary>
+    /// Conserta só o que o veredito aponta, e só duas coisas existem para consertar: tamanho degenerado ou posição
+    /// fora da tela. Quem está no lugar certo num segundo monitor não perde a âncora livre por causa disso, e
+    /// nenhum ajuste de aparência é tocado. Devolve true quando algum ajuste mudou.
+    /// </summary>
+    public bool Fix(IslandHealth.Verdict v)
+    {
+        bool changed = false;
+        if (v.Cause == IslandHealth.Cause.ZeroSize)
+        {
+            if (S.CollapsedWidth < IslandHealth.MinSide || S.CollapsedHeight < IslandHealth.MinSide)
+                { S.CollapsedWidth = 150; S.CollapsedHeight = 36; changed = true; }
+            if (S.ExpandedWidth < IslandHealth.MinSide || S.ExpandedHeight < IslandHealth.MinSide)
+                { S.ExpandedWidth = 760; S.ExpandedHeight = 356; changed = true; }
+        }
+        else if (v.Cause == IslandHealth.Cause.OffScreen)
+        {
+            S.Anchor = IslandAnchor.TopCenter;
+            try { S.Monitor = Math.Max(0, Array.FindIndex(System.Windows.Forms.Screen.AllScreens, s => s.Primary)); }
+            catch (Exception e) { Log.Write(e); S.Monitor = 0; }
+            changed = true;
+        }
+        if (Visibility != Visibility.Visible) Visibility = Visibility.Visible;   // oculta pelo momento: mostra
+        // OnSettingsChanged (Layout) reposiciona a janela e o halo; tamanho e posição são os dois Layout mesmo.
+        if (changed) Settings.Apply(SettingsChange.Layout);
+        return changed;
     }
 
     /// <summary>
@@ -1531,7 +1623,8 @@ public sealed class IslandWindow : Window
             MoveDot();
             SyncGuests();
         }
-        _miniEq.Running = (_live == Live.Media || _live == Live.Both) && s == St.Collapsed && IsVisible;
+        // Espectro só com som saindo: pausado ele desenharia barras paradas a 30 fps para sempre.
+        _miniEq.Running = (_live == Live.Media || _live == Live.Both) && s == St.Collapsed && IsVisible && Svc.Media.Playing;
 
         var P = AnimProfiles.Get(S.IslandAnim);
         if (anim)
@@ -2203,6 +2296,7 @@ public sealed class IslandWindow : Window
 
     // ---------------- Banner alert ----------------
     InboxItem? _bannerItem;
+    DateTime _bannerHoldUntil;      // hora em que o balão sai mesmo se o cursor continuar em cima
     void ShowBanner(InboxItem it)
     {
         _bannerItem = it;
@@ -2218,7 +2312,9 @@ public sealed class IslandWindow : Window
         else { _bBadge.Child = _bIcon; _bBadge.Background = it.Important ? K.Orange : K.CardStrong; }
         if (_st == St.Expanded || Visibility != Visibility.Visible) return;
         SetState(St.Banner);
-        _bannerT.Interval = TimeSpan.FromSeconds(it.Important ? S.BannerSeconds + 3 : S.BannerSeconds);
+        double dur = it.Important ? S.BannerSeconds + 3 : S.BannerSeconds;
+        _bannerT.Interval = TimeSpan.FromSeconds(dur);
+        _bannerHoldUntil = DateTime.Now.AddSeconds(dur * 3);   // teto: nem sob o cursor passa disto
         _bannerT.Stop(); _bannerT.Start();
     }
 
@@ -2236,7 +2332,8 @@ public sealed class IslandWindow : Window
     public void RefreshMini()
     {
         // Os eventos de mídia chegam de tarefas assíncronas sem "await": uma exceção aqui sumiria sem deixar rastro. Por isso o log.
-        try { SetLed(IsActive()); UpdateLive(); UpdateClock(); }
+        // UpdateLive antes do LED: é ele quem decide se a faixa ao vivo está ocupando o lugar do LED.
+        try { UpdateLive(); SetLed(IsActive()); UpdateClock(); }
         catch (Exception e) { Log.Write(e); }
     }
 
@@ -2314,7 +2411,7 @@ public sealed class IslandWindow : Window
                 _loop.Kick();
             }
         }
-        _miniEq.Running = (mode == Live.Media || mode == Live.Both) && _st == St.Collapsed && IsVisible;
+        _miniEq.Running = (mode == Live.Media || mode == Live.Both) && _st == St.Collapsed && IsVisible && Svc.Media.Playing;
     }
 
     // ---------------- Próximo compromisso ----------------
@@ -2417,12 +2514,22 @@ public sealed class IslandWindow : Window
 
     void SetLed(bool active)
     {
-        // A respiração só existe com a pílula visível (expandida ela fica oculta e custaria quadros à toa).
-        if (!_ledPulsing && S.Animations && _st == St.Collapsed)
+        // Respiração só com a pílula visível E o LED ativo à mostra. Antes ela era ligada no LED verde mesmo
+        // quando ele estava com opacidade 0 (ocioso), e esse laço infinito — invisível — mantinha a ilha
+        // desenhando a taxa do monitor com nada mudando na tela.
+        // Com faixa ao vivo na pílula (mídia, timer, download, compromisso) o LED fica com opacidade 0:
+        // respirar ali é animar o que ninguém vê — e era isso que mantinha o laço aceso com música tocando.
+        bool pulse = active && S.Animations && _st == St.Collapsed && _live == Live.None;
+        if (pulse && !_ledPulsing)
         {
             _ledPulsing = true;
             _ledIdle.StopPulse();     // ocioso: ponto neutro e imóvel (em repouso a ilha não respira)
             _ledActive.Pulse(950);    // ativo: um pouco mais viva
+        }
+        else if (!pulse && _ledPulsing)
+        {
+            _ledPulsing = false;
+            _ledActive.StopPulse();   // nada anima o que ninguém vê: o laço dorme no repouso
         }
         if (_ledOn == active) return;
         bool first = _ledOn == null;

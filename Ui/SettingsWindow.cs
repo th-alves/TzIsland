@@ -380,14 +380,67 @@ public sealed class SettingsWindow : Window
 
     static Button Btn(StackPanel p, string text, Action click, bool danger = false)
     {
+        var b = BtnLook(text, click, danger);
+        b.Margin = new Thickness(0, 10, 8, 8);
+        Host(p).Children.Add(b);
+        return b;
+    }
+
+    /// <summary>Mesmo visual do <see cref="Btn"}, mas a ação entra numa linha de botões em vez de uma pilha.</summary>
+    static Button BtnIn(Panel row, string text, Action click, bool danger = false)
+    {
+        var b = BtnLook(text, click, danger);
+        b.Margin = new Thickness(0, 0, 8, 8);
+        row.Children.Add(b);
+        return b;
+    }
+
+    static Button BtnLook(string text, Action click, bool danger)
+    {
         var b = K.TextBtn(text, click, false, 12.5);
         b.Padding = new Thickness(16, 9, 16, 9);
-        b.Margin = new Thickness(0, 10, 8, 8);
         b.HorizontalAlignment = HorizontalAlignment.Left;
         b.Background = danger ? K.Hex("#33FF453A") : K.Raised;
         if (danger) b.Content = K.T(text, 12.5, K.Red, true);
-        Host(p).Children.Add(b);
         return b;
+    }
+
+    /// <summary>
+    /// Linha de leitura ("rótulo → valor") com o separador de 1 px das linhas de opção: é o que faz uma seção de
+    /// diagnóstico parecer parte das Configurações em vez de um relatório colado dentro delas.
+    /// </summary>
+    static void InfoRow(StackPanel p, string label, string value, System.Windows.Media.Brush tone)
+    {
+        var g = K.Cols("auto", "*");
+        g.Margin = new Thickness(0, 9, 0, 9);
+        var l = K.T(label, 12.5, K.Label);
+        l.VerticalAlignment = VerticalAlignment.Center; l.Margin = new Thickness(0, 0, 18, 0);
+        g.Children.Add(l);
+        var v = K.T(value, 12, tone);
+        v.VerticalAlignment = VerticalAlignment.Center; v.TextTrimming = TextTrimming.CharacterEllipsis;
+        g.Children.Add(v.At(col: 1));
+        AddRow(p, g);
+    }
+
+    /// <summary>Linha de ações de uma seção: lado a lado, quebrando quando não cabe.</summary>
+    static WrapPanel BtnRow(StackPanel p)
+    {
+        var w = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
+        Host(p).Children.Add(w);
+        return w;
+    }
+
+    /// <summary>
+    /// Mensagem curta da própria seção. É criada antes dos botões (para os cliques escreverem nela) e adicionada
+    /// ao cartão depois deles: antes uma única linha no fim respondia por três seções e a mensagem aparecia longe
+    /// do botão que a gerou.
+    /// </summary>
+    static TextBlock StatusText()
+    {
+        var t = K.T("", 11.5, K.Muted);
+        t.TextWrapping = TextWrapping.Wrap;
+        t.Margin = new Thickness(0, 2, 0, 4);
+        return t;
     }
 
     // ---- Tabs ----
@@ -518,73 +571,115 @@ public sealed class SettingsWindow : Window
 
     /// <summary>
     /// Saúde do app: erros agrupados por assinatura (antes iam só para o log.txt que ninguém abre),
-    /// relatório copiável para abrir issue e backup dos dados locais.
+    /// relatório que abre uma issue já preenchida (ou vai pela área de transferência) e backup dos dados locais.
     /// </summary>
     StackPanel DiagnosticsTab()
     {
         var p = Panel();
-        var status = K.T("", 11.5, K.Muted);
-        status.TextWrapping = TextWrapping.Wrap;
-        status.Margin = new Thickness(0, 8, 0, 4);
 
         Section(p, "Saúde do app");
-        var box = new StackPanel { Margin = new Thickness(0, 2, 0, 6) };
+        var box = new StackPanel { Margin = new Thickness(0, 2, 0, 4) };
         void Refresh()
         {
             box.Children.Clear();
-            var head = K.T($"Sessão há {Diagnostics.Uptime:h\\:mm\\:ss} · {Diagnostics.Errors} erro(s) · {MotionStats.LongFrames} quadro(s) longo(s) de {MotionStats.Frames}", 12, K.Fg);
-            head.TextWrapping = TextWrapping.Wrap;
-            box.Children.Add(head);
-            // A régua de desempenho fica à vista: CPU do processo, RAM privada e p95 de quadro.
-            var perf = K.T(Perf.Line() + (Eco.Active ? $" · economia: {Eco.Reason}" : ""), 11.5, K.Dim);
-            perf.TextWrapping = TextWrapping.Wrap;
-            perf.Margin = new Thickness(0, 4, 0, 0);
-            box.Children.Add(perf);
+            // Rótulo à esquerda, valor à direita, separador de 1 px: o mesmo desenho das linhas de opção. Antes
+            // era uma sequência de frases soltas — nada alinhado com o resto das Configurações.
+            void Row(string label, string value, System.Windows.Media.Brush tone)
+            {
+                if (box.Children.Count > 0) box.Children.Add(new Border { Height = 1, Background = K.Stroke });
+                var g = K.Cols("*", "auto");
+                g.Margin = new Thickness(0, 9, 0, 9);
+                var l = K.T(label, 12.5, K.Label);
+                l.VerticalAlignment = VerticalAlignment.Center; l.TextTrimming = TextTrimming.CharacterEllipsis;
+                l.Margin = new Thickness(0, 0, 18, 0);
+                g.Children.Add(l);
+                var v = K.T(value, 12, tone);
+                v.VerticalAlignment = VerticalAlignment.Center; v.TextAlignment = TextAlignment.Right;
+                v.TextTrimming = TextTrimming.CharacterEllipsis; v.MaxWidth = 360;
+                g.Children.Add(v.At(col: 1));
+                box.Children.Add(g);
+            }
+
+            Row("Sessão", $"{Diagnostics.Uptime:h\\:mm\\:ss} · {Diagnostics.Errors} erro(s) · {MotionStats.LongFrames}/{MotionStats.Frames} quadros longos", K.Fg);
+            Row("Desempenho", Perf.Line() + (Eco.Active ? $" · economia: {Eco.Reason}" : ""), K.Fg);
             // Serviços: um serviço pode parar sem lançar exceção — aqui aparece o último sinal de vida.
             foreach (var w in Health.All)
             {
-                var state = K.T(w.Summary(DateTime.Now), 11.5, w.Broken ? K.Red : K.Dim);
-                state.TextWrapping = TextWrapping.Wrap;
-                state.Margin = new Thickness(0, 4, 0, 0);
-                box.Children.Add(state);
+                var summary = w.Summary(DateTime.Now);
+                var detail = summary.StartsWith(w.Title) ? summary[w.Title.Length..].TrimStart(' ', '·') : summary;
+                Row(w.Title, detail, w.Broken ? K.Red : K.Dim);
             }
             var top = Diagnostics.Top(6);
-            if (top.Count == 0) box.Children.Add(K.T("Nenhum erro registrado nesta sessão.", 11.5, K.Dim).M(0, 4, 0, 0));
-            foreach (var (sig, n) in top)
-            {
-                var row = K.T($"{n}×  {sig}", 11.5, K.Dim);
-                row.TextWrapping = TextWrapping.Wrap;
-                row.Margin = new Thickness(0, 4, 0, 0);
-                box.Children.Add(row);
-            }
+            if (top.Count == 0) Row("Erros", "nenhum nesta sessão", K.Dim);
+            foreach (var (sig, n) in top) Row(sig, $"{n}×", K.Dim);
             var last = Diagnostics.Recent(1).FirstOrDefault();
-            if (last != null) box.Children.Add(K.T($"último: {last.At:HH:mm:ss}", 10.5, K.Muted).M(0, 6, 0, 0));
+            if (last != null) Row("Último erro", last.At.ToString("HH:mm:ss"), K.Muted);
         }
         Refresh();
         Host(p).Children.Add(box);
-        Btn(p, "Atualizar", Refresh);
-        Btn(p, "Copiar relatório", () =>
+        // Ações lado a lado, como no resto das Configurações: cinco botões empilhados faziam esta aba parecer
+        // outra tela. O status vem depois da linha, mas é criado antes para os cliques escreverem nele.
+        var health = StatusText();
+        var healthActs = BtnRow(p);
+        BtnIn(healthActs, "Atualizar", Refresh);
+        BtnIn(healthActs, "Copiar relatório", () =>
         {
-            try { Clipboard.SetText(Diagnostics.Report()); status.Text = "Relatório copiado — cole numa issue se algo estiver errado."; }
-            catch (Exception e) { Log.Write(e); status.Text = "Não foi possível copiar o relatório."; }
+            try { Clipboard.SetText(Diagnostics.Report()); health.Text = "Relatório copiado — cole numa issue ou mande para quem te atende."; }
+            catch (Exception e) { Log.Write(e); health.Text = "Não foi possível copiar o relatório."; }
         });
-        Btn(p, "Abrir pasta de dados", OpenDataFolder);
-        Btn(p, "Limpar registro", () => { Diagnostics.Clear(); Refresh(); status.Text = "Registro limpo."; });
-        Host(p).Children.Add(status);
+        BtnIn(healthActs, "Abrir issue com o relatório", () =>
+        {
+            try
+            {
+                // Nada é enviado sozinho: o navegador abre a issue já escrita e o usuário decide enviar.
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Diagnostics.OpenIssueUrl(Diagnostics.Report()))
+                { UseShellExecute = true });
+                health.Text = "Relatório montado sem caminhos do seu computador — confira e envie na aba que abriu.";
+            }
+            catch (Exception e) { Log.Write(e); health.Text = "Não foi possível abrir o navegador."; }
+        });
+        BtnIn(healthActs, "Abrir pasta de dados", OpenDataFolder);
+        BtnIn(healthActs, "Limpar registro", () => { Diagnostics.Clear(); Refresh(); health.Text = "Registro limpo."; });
+        Host(p).Children.Add(health);
+
+        Section(p, "A ilha não aparece?");
+        var island = IslandWindow.Instance;
+        var iv = island?.Health();
+        if (island == null) Note(p, "A ilha não está rodando nesta sessão.");
+        else
+        {
+            InfoRow(p, "Estado", iv is { Visible: false } bad ? bad.Text : "visível — nada a corrigir",
+                iv is { Visible: false } ? K.Red : K.Fg);
+            InfoRow(p, "Posição", island.Describe(), K.Dim);
+            var islStatus = StatusText();
+            var islActs = BtnRow(p);
+            BtnIn(islActs, "Trazer a ilha para cá", () =>
+            {
+                // Defeito detectado: conserta só o que está errado. Visível mas o usuário não acha: Recenter,
+                // que é o mesmo resgate da bandeja e do Ctrl+Alt+Home.
+                var now = island.Health();
+                if (now.Visible) island.Recenter(); else island.Fix(now);
+                islStatus.Text = "Ilha trazida ao topo do monitor principal.";
+            });
+            Host(p).Children.Add(islStatus);
+        }
 
         Section(p, "Dados");
         Note(p, "O backup leva ajustes, notas, tarefas, água e itens fixados da área de transferência. O log de diagnóstico fica de fora. Cada backup tem um manifest com a versão do esquema: um backup mais novo que este app é recusado em vez de importado pela metade. Depois de importar, feche e abra o TzIsland.");
         Check(p, "Backup automático diário (mantém os 7 últimos)", () => S.AutoBackup, v => S.AutoBackup = v);
-        Btn(p, "Exportar dados…", () =>
+        var dataStatus = StatusText();
+        var dataActs = BtnRow(p);
+        BtnIn(dataActs, "Exportar dados…", () =>
         {
             string f = Backup.Export();
-            status.Text = f.Length > 0 ? $"Backup salvo ({Path.GetFileName(f)})." : "";
+            dataStatus.Text = f.Length > 0 ? $"Backup salvo ({Path.GetFileName(f)})." : "";
         });
-        Btn(p, "Importar dados…", () =>
+        BtnIn(dataActs, "Importar dados…", () =>
         {
             int n = Backup.Import();
-            status.Text = n > 0 ? $"{n} arquivo(s) importado(s) — reinicie o TzIsland para aplicar. {Backup.LastMessage}" : (Backup.LastMessage ?? "");
+            dataStatus.Text = n > 0 ? $"{n} arquivo(s) importado(s) — reinicie o TzIsland para aplicar. {Backup.LastMessage}" : (Backup.LastMessage ?? "");
         });
+        Host(p).Children.Add(dataStatus);
         return p;
     }
 
@@ -651,6 +746,10 @@ public sealed class SettingsWindow : Window
         var upNote = Note(p, "Versão instalada: " + UpdateService.CurrentText + (Svc.Updates.Status.Length > 0 ? " — " + Svc.Updates.Status : ""));
         Btn(p, "Verificar agora", async () => { await Svc.Updates.CheckAsync(true); upNote.Text = "Versão instalada: " + UpdateService.CurrentText + " — " + Svc.Updates.Status; });
         Btn(p, "Atualizar agora (baixa e reinicia)", () => _ = Svc.Updates.InstallAsync());
+        if (Svc.Updates.RollbackVersion is { } prev)
+            Btn(p, $"Voltar para a versão {prev} (baixa e reinicia)", () => _ = Svc.Updates.RollbackAsync());
+        if (S.UpdateHoldVersion.Length > 0)
+            Btn(p, $"Retomar atualizações (pausadas na {S.UpdateHoldVersion})", () => Svc.Updates.ResumeUpdates());
         if (!Svc.Updates.IsInstalled) Note(p, "Esta cópia não foi instalada pelo Velopack (build de desenvolvimento): verificação e atualização ficam desativadas.");
 
         Section(p, "Recolher");

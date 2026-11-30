@@ -93,6 +93,12 @@ public class AppSettings
     public bool UpdateCheckEnabled { get; set; } = true;
     public int UpdateHours { get; set; } = 6;
     public string UpdateNotifiedTag { get; set; } = "";
+    /// <summary>Versão que abriu o app por último (gravada a cada abertura): revela que acabou de atualizar ou de voltar.</summary>
+    public string LastRunVersion { get; set; } = "";
+    /// <summary>Versão que abriu o app antes da atual (destino do botão "Voltar").</summary>
+    public string PreviousVersion { get; set; } = "";
+    /// <summary>Versão da qual o usuário voltou: não é oferecida de novo (senão a volta seria desfeita na próxima verificação).</summary>
+    public string UpdateHoldVersion { get; set; } = "";
 
     // Sons
     public bool SoundsEnabled { get; set; }
@@ -204,13 +210,25 @@ public static class Settings
     static string FilePath => Path.Combine(DataDir, "settings.json");
     static System.Threading.Timer? _timer;
 
-    public static void Load()
+    /// <param name="safe">
+    /// Modo seguro: ignora o arquivo e começa dos padrões, guardando o original como `settings.bad.json`.
+    /// É o que evita que um ajuste quebrado tranque o app fora das Configurações (ver <see cref="BootGuard"/>).
+    /// </param>
+    public static void Load(bool safe = false)
     {
         Directory.CreateDirectory(DataDir);
         try
         {
             if (File.Exists(FilePath))
-                Current = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), JsonOpt) ?? new();
+            {
+                if (safe)
+                {
+                    try { File.Copy(FilePath, Path.Combine(DataDir, "settings.bad.json"), true); }
+                    catch (Exception e) { Log.Write("settings backup: " + e.Message); }
+                    Current = new();
+                }
+                else Current = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), JsonOpt) ?? new();
+            }
         }
         catch (Exception e) { Log.Write(e); }
         if (Current.SettingsVersion < 1)

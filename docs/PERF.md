@@ -26,8 +26,8 @@ O modo `--bench` sobe o app completo (serviços, ilha, tique), **não** passa pe
 não uma segunda instância — e ao final imprime:
 
 ```
-bench 10s (recolhido · após 1,5 s) · CPU 2,8% · RAM 98 MB · repouso: p50 8,8 · p95 11,9 ms · 1283 quadros (1 longo)
-bench 10s (expandido · após 1,5 s) · CPU 0,0% · RAM 118 MB · repouso: nenhum quadro (p95 n/d) · abertura: p95 36,4 ms em 92 quadros
+bench 10s (recolhido · após 3 s) · CPU 0,0% · RAM 99 MB · repouso: p50 6,7 · p95 10,0 ms · 24 quadros (0 longos) · trabalho p95 0,56 ms · 0 consumidor(es): nenhum
+bench 10s (expandido · após 1,5 s) · CPU 0,0% · RAM 116 MB · repouso: nenhum quadro (p95 n/d) · abertura: p95 16,7 ms em 122 quadros
 ```
 
 A medição leva **mais de 1,5 s** que o N pedido: esse primeiro trecho é a abertura, descartada do repouso.
@@ -37,31 +37,41 @@ no relatório copiável (`Ctrl+Shift+M` continua mostrando o medidor de quadro d
 
 - **CPU**: média do processo no intervalo (`TotalProcessorTime` / tempo / núcleos).
 - **RAM**: memória privada residente (`PrivateMemorySize64`).
-- **p95**: percentil 95 do tempo de quadro entregue pelo vsync (últimos 180 quadros).
+- **p95**: percentil 95 do tempo de quadro entregue pelo vsync (últimos 180 quadros). Depende do monitor
+  (60/120/144 Hz) e da carga do DWM: serve para ver engasgo, não para comparar máquinas.
+- **trabalho p95**: percentil 95 do tempo gasto **dentro** do passo de animação (molas, tracks, medidores).
+  É o número que uma mudança de código muda, e o único comparável entre telas de taxas diferentes.
+- **consumidor(es)**: quem está pedindo quadros no fim da janela (`MotionLoop`, `EqBars`, `WaveTrack`…).
+  `nenhum` é o estado saudável de repouso; nomes ali explicam de onde vêm os quadros.
 
-## Baseline — 29/11/2026 (Release, 10 s)
+## Baseline — 30/11/2026 (Release, 10 s)
 
 `--bench` **descarta a abertura** esperando a ilha assentar: piso de **1,5 s** e, na expandida, o laço de
 animação **parar de pedir quadros** (teto de 3 s). Só então zera as estatísticas de quadro e reinicia a base
 de CPU. O piso sozinho era curto — em uma das execuções a cascata ainda estava viva aos 1,5 s e o repouso
-pegaria os últimos quadros dela. No recolhido o laço nunca para (o relógio anima), então ali a espera é fixa.
+pegaria os últimos quadros dela. A espera é a mesma nos dois estados: o recolhido também assenta agora (Etapa 36).
 A abertura não some: vira “abertura: p95 X ms em N quadros”, porque medir repouso e medir animação são
 perguntas diferentes.
 
 | Estado | CPU | RAM privada | p95 repouso | Quadros (10 s) | Abertura p95 |
 |---|---|---|---|---|---|
-| Recolhido (pílula + LED) | 0,0–2,9% | **97–99 MB** | 12,6 ms | ~1280 (1–2 longos) | — |
-| Expandido (Início) 760×356 | 0,0–1,3% | **118–120 MB** | — (nenhum) | **0** | 36 ms (32–39; 89–100 quadros) |
-| Expandido 460×240 | 0,0–0,9% | 110–111 MB | — (nenhum) | **0** | 30 ms (28–32; ~100) |
-| Expandido 900×520 | 0,7–2,0% | 136–138 MB | 25,8 ms* | 0–66* | 32–41 ms (~91) |
+| Recolhido, nada tocando | **0,0%** | **99 MB** | 10,0 ms* | **24** | — |
+| Recolhido com mídia tocando | 0,7–2,8% | 94–99 MB | 27–28 ms | 383–665 (até 187 longos) | — |
+| Expandido (Início) 760×356 | 0,0% | **116 MB** | — (nenhum) | **0** | 16,7 ms (122 quadros) |
+| Expandido 460×240 | 0,0% | 111 MB | — (nenhum) | **0** | 16,3 ms (118 quadros) |
+| Expandido 900×520 (29/11) | 0,7–2,0% | 136–138 MB | 25,8 ms** | 0–66** | 32–41 ms (~91) |
 
-\* Uma das execuções no máximo desenhou **701 quadros** nos 10 s de repouso e p95 25,8 ms, sem se repetir nas
+\* Os 24 quadros do recolhido ocioso são transições (a mídia parou no meio da janela): o estado final tem
+**0 consumidores** e CPU 0,0%. Antes da Etapa 36 eram ~1280 quadros — o LED ativo respirava mesmo invisível.
+
+\*\* Uma das execuções no máximo desenhou **701 quadros** nos 10 s de repouso e p95 25,8 ms, sem se repetir nas
 outras — ou havia widget ao vivo animando, ou a tela estava reescalonando. A contagem de quadros é o que diz se
 o p95 daquela execução tem amostra: 0 quadros significa “não existe p95”, não “p95 ótimo”.
 
 **Meça com a tela ligada.** Com o monitor dormindo (ou a janela ocluída) o DWM para de apresentar, o vsync para
 de entregar quadros e todo p95 vira **250 ms** — o teto do clamp de `dt`. No recolhido o sintoma é o contrário:
-**zero** quadros, porque nem o relógio anima sem apresentação. Isso não é lentidão do app: quando o bench vê
+**zero** quadros — mas isso só acusa defeito se ainda havia consumidor pedindo quadro; sem consumidor, zero
+quadro é o repouso saudável. Nos dois casos de defeito o bench vê
 qualquer um dos dois, imprime `AVISO: vsync interrompido … medição inválida`, e a rodada deve ser repetida.
 
 Máquina: Windows x64, .NET 8, build Release. Os números absolutos variam com o hardware, com a tela e com
@@ -69,12 +79,18 @@ a carga da máquina; o que vale é a **comparação** antes/depois, na mesma má
 
 Três leituras que importam:
 
-- **Expandido em repouso não desenha nada** quando não há o que animar (Etapa 19): o p95 do expandido
+- **Recolhido e expandido em repouso não desenham nada** quando não há o que animar (Etapas 19 e 36): o p95 do expandido
   parado **não existe** e o gate dele é outro — `0` quadros, CPU ~0% e RAM. Com widget ao vivo (mídia
   tocando, download) o laço continua e o p95 volta a valer; a contagem de quadros separa os dois casos.
   Quadros contínuos com a ilha aberta e **nada** acontecendo são regressão de energia.
-- **A abertura é a métrica comparável de animação** (36 ms no padrão, 30 no mínimo). Ela varia ~10 ms entre
-  execuções (28–43 ms observados): meça três vezes e compare a mediana, nunca um valor isolado.
+- **A abertura é a métrica comparável de animação** (16,7 ms no padrão, 16,3 ms no mínimo em 30/11; era 36/30
+  em 29/11, quando o LED respirava durante a abertura). Ela varia ~10 ms entre execuções: meça três vezes e
+  compare a mediana, nunca um valor isolado.
+- **Com o espectro rodando o intervalo de quadro sobe (15–28 ms) e o trabalho continua em 0,01 ms.** O app
+  não está gastando tempo: quem não apresenta no ritmo é o compositor, e a medição roda ao lado da instância
+  normal do app, com o mesmo áudio capturado duas vezes. Antes de tratar isso como regressão, meça com a outra
+  instância fechada. Se persistir, o caminho é tirar o espectro do vsync: ele desenha a 30 fps mas mantém o
+  laço na taxa do monitor.
 - **O baseline de 26/11/2026 (0,5% · 96 MB · 7,5 ms recolhido / 2,2% · 107 MB · 7,4 ms expandido) não serve
   mais**: foi medido em outra condição de tela e **sem descartar a abertura** — o “p95 7,4 ms” do expandido
   era mistura de abertura com repouso e não se reproduz em nenhuma das duas leituras de hoje.
@@ -95,7 +111,10 @@ Comparado ao baseline, uma mudança é aceitável se, na mesma máquina, **no me
 
 - CPU não subir mais de **0,5 ponto percentual**;
 - RAM privada não subir mais de **10 MB**;
-- p95 **de repouso** (recolhido) não piorar mais de **1,5 ms**;
+- **trabalho p95** por quadro não passar de **2 ms** (o baseline é 0,56 ms; é o número comparável entre máquinas);
+- recolhido **em repouso** terminar com **0 consumidores** e no máximo ~50 quadros por 10 s (transições);
+  ~1280 quadros era o estado antigo, com o LED respirando escondido. Com mídia tocando o espectro conta
+  quadros de propósito — ali o p95 só vale comparado com outra medição também tocando;
 - p95 **de abertura** não piorar mais de **10 ms** na mediana de três medições (a variação entre execuções
   é de ~10 ms; valor isolado não serve);
 - o expandido em repouso continua com **0 quadros** sem nada tocando — desenhar parado é regressão de

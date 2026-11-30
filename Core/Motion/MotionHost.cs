@@ -38,6 +38,10 @@ public static class MotionHost
     public static double Now { get; private set; }
 
     public static int SinksCount => Sinks.Count;
+    /// <summary>Nomes dos consumidores ativos: o "quem" por trás dos quadros de um estado em repouso.</summary>
+    public static string Active => Sinks.Count == 0
+        ? "nenhum"
+        : string.Join(", ", Sinks.GroupBy(s => s.GetType().Name).Select(g => g.Count() == 1 ? g.Key : $"{g.Key}×{g.Count()}"));
     public static bool Running => _on;
     public static int RenderSubscriptions => _on ? 1 : 0;
 
@@ -76,6 +80,9 @@ public static class MotionHost
         // Um passo por quadro entregue pelo vsync: acumular espera aqui vira soluço entre quadros.
         Now += dt;
 
+        // Custo do app por quadro (não o intervalo do vsync): é o número que compara máquinas, taxas de
+        // atualização e versões. O intervalo diz quando o quadro chegou; este diz quanto trabalho houve.
+        long work0 = Stopwatch.GetTimestamp();
         Buffer.Clear();
         Buffer.AddRange(Sinks);
         bool any = false;
@@ -86,6 +93,7 @@ public static class MotionHost
             else Sinks.Remove(s);
         }
         if (!any || Sinks.Count == 0) Stop();
+        MotionStats.SampleWork((Stopwatch.GetTimestamp() - work0) / (double)Stopwatch.Frequency);
     }
 }
 
@@ -97,7 +105,8 @@ public static class MotionStats
 {
     const int Cap = 180;
     static readonly double[] Samples = new double[Cap];
-    static int _n, _i;
+    static readonly double[] Work = new double[Cap];
+    static int _n, _i, _wn, _wi;
 
     public static long Frames { get; private set; }
     public static long LongFrames { get; private set; }
@@ -114,6 +123,23 @@ public static class MotionStats
         if (ms > 20) LongFrames++;
     }
 
+    /// <summary>Tempo gasto dentro do passo de animação (todas as molas e tracks), separado da cadência do vsync.</summary>
+    public static void SampleWork(double seconds)
+    {
+        Work[_wi] = seconds * 1000;
+        _wi = (_wi + 1) % Cap;
+        if (_wn < Cap) _wn++;
+    }
+
+    public static double WorkPercentile(double p)
+    {
+        if (_wn == 0) return 0;
+        var a = new double[_wn];
+        Array.Copy(Work, a, _wn);
+        Array.Sort(a);
+        return a[(int)Math.Round((a.Length - 1) * Math.Clamp(p, 0, 1))];
+    }
+
     public static double Percentile(double p)
     {
         if (_n == 0) return 0;
@@ -126,11 +152,11 @@ public static class MotionStats
 
     public static void Reset()
     {
-        _n = _i = 0;
+        _n = _i = _wn = _wi = 0;
         Frames = LongFrames = 0;
         LastMs = 0;
     }
 
     public static string Line() =>
-        $"quadro {LastMs:0.0} ms · p50 {Percentile(0.5):0.0} · p95 {Percentile(0.95):0.0} · longos {LongFrames}/{Frames} · sinks {MotionHost.SinksCount} · render {MotionHost.RenderSubscriptions}";
+        $"quadro {LastMs:0.0} ms · p50 {Percentile(0.5):0.0} · p95 {Percentile(0.95):0.0} · trabalho p95 {WorkPercentile(0.95):0.00} ms · longos {LongFrames}/{Frames} · sinks {MotionHost.SinksCount} ({MotionHost.Active}) · render {MotionHost.RenderSubscriptions}";
 }
