@@ -17,6 +17,8 @@ CloseApplications=yes
 
 [Files]
 Source: "publish\TzIsland.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Sons reais de ambientação (o mixer procura em <pasta do app>\Sounds)
+Source: "publish\Sounds\*.mp3"; DestDir: "{app}\Sounds"; Flags: ignoreversion
 Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "STATUS.md"; DestDir: "{app}"; Flags: ignoreversion
 

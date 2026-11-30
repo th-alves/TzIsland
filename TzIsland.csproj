@@ -41,6 +41,10 @@
     <!-- Fontes antigas (Inter) e o TTF variável entram só pelo <Resource> acima: senão viram conteúdo solto do app. -->
     <Content Remove="Fonts\**" />
     <None Remove="Fonts\**" />
+    <!-- Sons reais de ambientação (opcionais): vão para a pasta do app, onde o mixer os procura.
+         Sem arquivo, o som sintetizado continua valendo. Ver Sounds/README.md. -->
+    <None Remove="Sounds\**" />
+    <Content Include="Sounds\*.mp3;Sounds\*.wav" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

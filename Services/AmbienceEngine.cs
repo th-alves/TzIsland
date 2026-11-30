@@ -131,20 +131,22 @@ public abstract class AmbLayer
 {
     public const int Fs = 44100;
     public volatile float Target;
+    /// <summary>Ganho de normalização: o mixer deixa todas as camadas com a mesma energia (~-32 dBFS RMS).</summary>
+    public float Gain = 1f;
     float _gain;
     public bool Audible => Target > 0.0005f || _gain > 0.0005f;
     protected abstract void Fill(float[] buf, int n);
 
-    public void MixInto(float[] acc, float[] tmp, int n, float master)
+    public void MixInto(float[] acc, float[] tmp, int n)
     {
         if (!Audible) return;
         Fill(tmp, n);
         const float rate = 1f / (Fs * 1.5f);
-        float t = Target, g = _gain;
+        float t = Target, g = _gain, m = Gain;
         for (int i = 0; i < n; i++)
         {
             float d = t - g; g += d > rate ? rate : d < -rate ? -rate : d;
-            acc[i] += tmp[i] * g * master;
+            acc[i] += tmp[i] * g * m;
         }
         _gain = g;
     }
@@ -472,21 +474,32 @@ public sealed class AmbienceMixer : ISampleProvider
     float _master, _fade = 1f;
     float[] _acc = new float[4096], _tmp = new float[4096];
 
-    // Ganho de normalização medido por camada (cada som sai com energia parecida)
-    static readonly Dictionary<string, float> Norm = new()
+    // Ganhos medidos para cada camada sair com ~-32 dBFS RMS (mono, antes do volume geral):
+    // arquivos reais da Freesound (RMS/pico medidos com NAudio) e, no fallback, o sintetizador.
+    static readonly Dictionary<string, float> FileGain = new()
     {
-        ["rain"] = 0.62f, ["forest"] = 0.56f, ["cafe"] = 0.84f, ["office"] = 0.46f, ["lofi"] = 0.88f, ["fire"] = 0.37f, ["stream"] = 0.86f, ["waves"] = 0.45f
+        ["rain"] = 4.52f, ["forest"] = 0.54f, ["cafe"] = 3.43f, ["office"] = 1.13f,
+        ["lofi"] = 0.40f, ["fire"] = 1.27f, ["stream"] = 0.43f, ["waves"] = 1.33f
+    };
+    static readonly Dictionary<string, float> SynthGain = new()
+    {
+        ["rain"] = 0.23f, ["forest"] = 0.18f, ["cafe"] = 0.32f, ["office"] = 0.21f,
+        ["lofi"] = 0.29f, ["fire"] = 0.12f, ["stream"] = 0.32f, ["waves"] = 0.11f
     };
 
     public AmbienceMixer()
     {
         _master = Master;
         foreach (var (id, _) in Sounds)
-            Layers[id] = FileLayer.TryCreate(id) ?? id switch
+        {
+            var layer = FileLayer.TryCreate(id) ?? id switch
             {
                 "rain" => new RainLayer(), "forest" => new ForestLayer(), "cafe" => new CafeLayer(), "office" => new OfficeLayer(),
                 "lofi" => new LofiLayer(), "fire" => new FireLayer(), "stream" => new StreamLayer(), _ => new WavesLayer()
             };
+            layer.Gain = (layer is FileLayer ? FileGain : SynthGain).GetValueOrDefault(id, 1f);
+            Layers[id] = layer;
+        }
     }
 
     public bool AnyAudible => Layers.Values.Any(l => l.Audible);
@@ -497,7 +510,7 @@ public sealed class AmbienceMixer : ISampleProvider
         int frames = count / 2;
         if (_acc.Length < frames) { _acc = new float[frames]; _tmp = new float[frames]; }
         Array.Clear(_acc, 0, frames);
-        foreach (var kv in Layers) if (kv.Value.Audible) kv.Value.MixInto(_acc, _tmp, frames, Norm.GetValueOrDefault(kv.Key, 1f));
+        foreach (var kv in Layers) if (kv.Value.Audible) kv.Value.MixInto(_acc, _tmp, frames);
 
         float mt = Master, ft = FadeTarget;
         const float mRate = 1f / (AmbLayer.Fs * 0.12f), fRate = 1f / (AmbLayer.Fs * 12f);

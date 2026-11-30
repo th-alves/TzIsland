@@ -6,8 +6,13 @@ publish/
 # Pacotes gerados pelo Velopack (vão para o GitHub Releases, não para o código)
 releases/
 
-# Ferramentas locais (tools\vpk.exe)
-tools/
+# Ferramentas locais (tools\vpk.exe); o script de sons é fonte, então fica versionado
+tools/*
+!tools/fetch-sons.py
+
+# Chave da API da Freesound (nunca versionar)
+.freesound-token
+.freesound-token.txt
 
 # Visual Studio / Rider / VS Code
 .vs/
