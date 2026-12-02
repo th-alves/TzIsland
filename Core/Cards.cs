@@ -67,12 +67,17 @@ public static class CardCatalog
             : Native.TryGetValue(page, out var l) ? l : Enumerable.Empty<string>();
 
     /// <summary>Seção onde o cartão está agora.</summary>
-    public static string HostOf(string id)
+    public static string HostOf(string id) => HostOf(Settings.Current.CardOrder, id);
+
+    static string HostOf(Dictionary<string, List<string>> order, string id)
     {
-        foreach (var kv in Settings.Current.CardOrder)
+        foreach (var kv in order)
             if (kv.Value.Contains(id)) return kv.Key;
-        return id[..id.IndexOf('.')];
+        return IdOwner(id);
     }
+
+    /// <summary>Seção de origem do cartão, lida do próprio id ("home.clock" → "home").</summary>
+    static string IdOwner(string id) => id[..id.IndexOf('.')];
 
     static void EnsureOwner(string id)
     {
@@ -128,6 +133,9 @@ public static class CardCatalog
 
     public static void Restore(Dictionary<string, List<string>> snap) => Settings.Current.CardOrder = snap;
 
+    /// <summary>Quantas colunas o cartão ocupa na grade (1 enquanto o cartão ainda não foi registrado).</summary>
+    public static int ColSpanOf(string id) => All.TryGetValue(id, out var c) ? Math.Max(1, c.ColSpan) : 1;
+
     /// <summary>Depois de arrastar no Início: a ordem dos cartões nativos vira a ordem salva em Módulos.</summary>
     public static void SyncHomeOrder()
     {
@@ -138,13 +146,49 @@ public static class CardCatalog
     }
 
     /// <summary>Depois de reordenar em Configurações > Módulos: a lista arrastável do Início acompanha.</summary>
-    public static void SyncHomeNatives()
+    public static void SyncHomeNatives() => ReconcileHome(Settings.Current.CardOrder, HomeWidgets.Order().Select(x => "home." + x).ToList());
+
+    /// <summary>
+    /// A ordem do Início vive em dois lugares — `HomeWidgets.Order()` (a lista de Módulos) e `CardOrder["home"]`
+    /// (a grade). Este método é o único que escreve a grade a partir da lista, e o faz de um jeito que as duas não
+    /// podem discordar: nativos na ordem da lista, visitantes (cartões trazidos de outras seções) onde o usuário os
+    /// deixou, e um cartão em uma seção só.
+    /// Antes, a reescrita preenchia cada vão nativo com o próximo da lista sem olhar onde o cartão mora: um cartão
+    /// deixado em outra seção era copiado de volta para a grade e passava a estar nas duas listas. Aí `HostOf` —
+    /// a primeira lista que contém o id — respondia conforme a ordem de leitura do dicionário, e a mesma instalação
+    /// mostrava o cartão na grade e fora dela em execuções seguidas, sem ninguém mexer em nada.
+    /// </summary>
+    public static void ReconcileHome(Dictionary<string, List<string>> order, IReadOnlyList<string> natives)
     {
-        if (!Settings.Current.CardOrder.TryGetValue("home", out var l)) return;
-        var nat = HomeWidgets.Order().Select(x => "home." + x).Where(l.Contains).ToList();
+        // 1) Um cartão mora numa seção só. O repetido fica na seção de origem (senão, na primeira lista que o tem).
+        foreach (var id in order.Values.SelectMany(v => v).Distinct().ToList())
+        {
+            var lists = order.Where(kv => kv.Value.Contains(id)).Select(kv => kv.Key).ToList();
+            if (lists.Count < 2) continue;
+            string owner = IdOwner(id);
+            string keep = lists.Contains(owner) ? owner : lists[0];
+            foreach (var key in lists)
+                if (key != keep) order[key].RemoveAll(x => x == id);
+        }
+
+        // 2) A grade do Início: os nativos entram na ordem da lista de Módulos. Quem mora em outra seção continua
+        //    lá — o vão dele na grade simplesmente deixa de existir.
+        if (!order.TryGetValue("home", out var home)) order["home"] = home = new List<string>();
+        var here = new List<string>(natives.Count);
+        foreach (var n in natives)
+            if (HostOf(order, n) == "home" && !here.Contains(n)) here.Add(n);
+
+        var res = new List<string>(home.Count + here.Count);
         int k = 0;
-        for (int i = 0; i < l.Count && k < nat.Count; i++)
-            if (l[i].StartsWith("home.")) l[i] = nat[k++];
+        foreach (var id in home)
+        {
+            if (!id.StartsWith("home.")) { res.Add(id); continue; }   // visitante: fica onde estava
+            if (k < here.Count) res.Add(here[k++]);                     // vão de nativo: preenche na ordem nova
+        }
+        for (; k < here.Count; k++) res.Add(here[k]);
+
+        home.Clear();
+        home.AddRange(res);                                             // no lugar: quem já pegou a lista vê a mudança
     }
 }
 

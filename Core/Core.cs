@@ -264,6 +264,11 @@ public static class Settings
         home.AddRange(HomeWidgets.All.Select(w => w.Id).Where(id => !home.Contains(id)));
         Current.HomeOrder = home;
         Current.CardOrder ??= new();
+        // A ordem do Início está no arquivo duas vezes (HomeOrder e CardOrder["home"]) e só a primeira era
+        // normalizada aqui. Um arquivo gravado com as duas metades diferentes — por outra versão, por um reset, ou
+        // por outro processo salvando entre duas aberturas — deixava a lista de Configurações e a grade contando
+        // coisas diferentes. Reconciliar antes de qualquer tela existir faz as duas nascerem iguais.
+        CardCatalog.SyncHomeNatives();
         if (string.IsNullOrWhiteSpace(Current.DownloadsPath))
             Current.DownloadsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
         if (string.IsNullOrWhiteSpace(Current.ScreenshotsPath))
@@ -466,15 +471,20 @@ public static class Modules
     public static void Move(string id, int delta)
     {
         if (Ordering.Swap(Order(), id, delta) is not { } list) return;
-        Settings.Current.NavOrder = list;
-        Settings.Apply(SettingsChange.Modules);
+        Commit(list);
     }
 
     /// <summary>Move o módulo para uma posição final da barra (arrastar em Configurações &gt; Módulos).</summary>
     public static void MoveTo(string id, int index)
     {
         if (Ordering.MoveTo(Order(), id, index) is not { } list) return;
-        Settings.Current.NavOrder = list;
+        Commit(list);
+    }
+
+    /// <summary>Grava a ordem inteira: arrastar, menu e o Desfazer passam todos por aqui.</summary>
+    public static void Commit(IEnumerable<string> order)
+    {
+        Settings.Current.NavOrder = order.ToList();
         Settings.Apply(SettingsChange.Modules);
     }
 }
@@ -503,19 +513,30 @@ public static class HomeWidgets
     public static void Move(string id, int delta)
     {
         if (Ordering.Swap(Order(), id, delta) is not { } list) return;
-        Settings.Current.HomeOrder = list;
-        CardCatalog.SyncHomeNatives();
-        Settings.Apply(SettingsChange.Modules);
+        Commit(list);
     }
 
     /// <summary>Move o cartão para uma posição da ordem (arrastar em Configurações &gt; Módulos &gt; Cartões da página Início).</summary>
     public static void MoveTo(string id, int index)
     {
         if (Ordering.MoveTo(Order(), id, index) is not { } list) return;
-        Settings.Current.HomeOrder = list;
+        Commit(list);
+    }
+
+    /// <summary>
+    /// Grava a ordem inteira e reescreve junto a ordem dos cartões nativos na seção Início. É o único caminho de
+    /// escrita: com a gravação espalhada era possível a lista de Configurações dizer uma ordem e a grade mostrar outra.
+    /// </summary>
+    public static void Commit(IEnumerable<string> order)
+    {
+        Settings.Current.HomeOrder = order.ToList();
         CardCatalog.SyncHomeNatives();
         Settings.Apply(SettingsChange.Modules);
     }
+
+
+    /// <summary>Seção onde o cartão está hoje ("home" = a grade do Início), para a lista não mentir sobre ele.</summary>
+    public static string Section(string id) => CardCatalog.HostOf("home." + id);
 }
 
 public class InboxItem

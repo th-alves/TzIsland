@@ -120,6 +120,36 @@ Imprime CPU do processo, RAM privada e p95 de quadro, e grava em `%AppData%\TzIs
 Baseline medido e guarda de regressão: **docs/PERF.md**. Os três números também aparecem em
 Configurações → Diagnóstico.
 
+## Configurações > Módulos (listas arrastáveis)
+
+Duas listas com o mesmo gesto: os módulos da barra da ilha e os cartões da página Início. O que as diferencia
+está num lugar só, o `DragGroup` (formato do arraste, ordem atual, gravação e palavras do menu); o resto é
+compartilhado.
+
+- `DragCard` desenha o cartão (alça, ícone, nome, interruptor), o menu do botão direito e as setas do teclado.
+- `DragList` liga o **painel inteiro** ao arraste: aceita o cartão no vão entre dois e no espaço livre, calcula o
+  índice de inserção pela posição do ponteiro, acende o cartão vizinho como destino e rola a aba perto das bordas.
+  O `AllowDrop` mora aqui, não no cartão — sem ele o WPF entrega o arraste ao painel de trás (que só aceita
+  arquivos) e o cursor vira o sinal de bloqueio.
+- A matemática do índice existe uma vez em `Core/Ordering` (`Resolve`/`Swap`/`MoveTo`); `Modules` e `HomeWidgets`
+  são cascas finas sobre ela. Os casos estão em `Tests/Program.cs`, seção "ordem das listas arrastáveis".
+- A ordem do Início tem duas representações — `HomeOrder` (a lista de Módulos) e `CardOrder["home"]` (a grade).
+  `CardCatalog.ReconcileHome` é o único que escreve a grade a partir da lista: nativos na ordem da lista, visitantes
+  (cartões trazidos de outras seções) onde o usuário os deixou e cada cartão numa seção só. `Settings.Load` chama a
+  reconciliação ao abrir, então um arquivo com as duas metades diferentes não chega a virar tela; `HomeWidgets.Commit`
+  chama a cada movimento e `CardCatalog.SyncHomeOrder` grava a lista a partir da grade depois de arrastar na ilha.
+  Não escreva em nenhuma das duas por fora desses três caminhos.
+- O sintoma que originou isso: a grade era reescrita preenchendo cada vão nativo com o próximo da lista **sem olhar
+  onde o cartão mora**. Um cartão deixado em outra seção era copiado de volta e passava a estar nas duas listas; aí
+  `HostOf` (a primeira lista que contém o id) respondia conforme a ordem de leitura do dicionário e a mesma instalação
+  mostrava o cartão na grade e fora dela em execuções seguidas, sem ninguém mexer. Os casos estão em
+  `Tests/Program.cs`, seção "ordem do Início: lista e grade".
+
+Conferência visual da aba (o harness não simula mouse, então o arraste em si só se confere à mão):
+
+    TzIsland.exe --shot shots --settings --tab 3 --scale 1             # topo: cartões de módulo e prévia da barra
+    TzIsland.exe --shot shots --settings --tab 3 --scroll 640 --scale 1 # abaixo da dobra: grade do Início
+
 ## Distribuição
 
 Velopack (atual) vs MSIX (necessário para ler notificações do Windows de outros apps): a análise e a

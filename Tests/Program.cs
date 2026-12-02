@@ -50,6 +50,8 @@ static class Program
         BootGuardTests();
         ErrorAlertTests();
         IslandHealthTests();
+        OrderingTests();
+        HomeSectionTests();
         Console.WriteLine($"\n{_pass} passaram, {_fail} falharam");
         return _fail == 0 ? 0 : 1;
     }
@@ -743,6 +745,77 @@ static class Program
             TzIsland.IslandHealth.Check(860, 20, 200, 36, false, false, tela).Cause == TzIsland.IslandHealth.Cause.Hidden);
         Check("sem lista de monitores não vira alarme falso",
             TzIsland.IslandHealth.Check(860, 20, 200, 36, true, false, Array.Empty<Int32Rect>()).Visible);
+    }
+
+    static void OrderingTests()
+    {
+        Console.WriteLine("ordem das listas arrastáveis");
+        var def = new[] { "a", "b", "c", "d" };
+
+        Check("sem ordem salva, vale a padrão", TzIsland.Ordering.Resolve(null, def).SequenceEqual(def));
+        Check("id desconhecido e repetido saem sem derrubar o resto",
+            TzIsland.Ordering.Resolve(new[] { "c", "x", "c" }, def).SequenceEqual(new[] { "c", "a", "b", "d" }));
+        Check("ordem salva vazia cai na padrão", TzIsland.Ordering.Resolve(Array.Empty<string>(), def).SequenceEqual(def));
+
+        Check("troca com o vizinho", TzIsland.Ordering.Swap(def, "b", +1)!.SequenceEqual(new[] { "a", "c", "b", "d" }));
+        Check("o primeiro não sobe", TzIsland.Ordering.Swap(def, "a", -1) == null);
+        Check("o último não desce", TzIsland.Ordering.Swap(def, "d", +1) == null);
+        Check("id fora da lista não move", TzIsland.Ordering.Swap(def, "z", +1) == null);
+
+        Check("mover para o mesmo lugar não grava", TzIsland.Ordering.MoveTo(def, "b", 1) == null);
+        Check("soltar depois do último leva ao fim",
+            TzIsland.Ordering.MoveTo(def, "a", 4)!.SequenceEqual(new[] { "b", "c", "d", "a" }));
+        Check("para o começo", TzIsland.Ordering.MoveTo(def, "d", 0)!.SequenceEqual(new[] { "d", "a", "b", "c" }));
+        Check("índice além do fim é limitado ao último lugar",
+            TzIsland.Ordering.MoveTo(def, "b", 99)!.SequenceEqual(new[] { "a", "c", "d", "b" }));
+        Check("índice negativo vai para o começo",
+            TzIsland.Ordering.MoveTo(def, "c", -3)!.SequenceEqual(new[] { "c", "a", "b", "d" }));
+        Check("ir e voltar restaura a ordem",
+            TzIsland.Ordering.MoveTo(TzIsland.Ordering.MoveTo(def, "a", 3)!, "a", 0)!.SequenceEqual(def));
+    }
+
+    /// <summary>
+    /// A ordem do Início é escrita duas vezes (lista de Módulos e seção "home" da grade). Os casos abaixo são os
+    /// que faziam as duas discordarem na mesma instalação: vão nativo preenchido sem olhar onde o cartão mora e
+    /// cartão repetido em duas seções (a seção dele passava a depender da ordem de leitura do dicionário).
+    /// </summary>
+    static void HomeSectionTests()
+    {
+        Console.WriteLine("ordem do Início: lista e grade");
+        var nat = new[] { "home.clock", "home.sound", "home.battery" };
+        static string Show(List<string> l) => string.Join(",", l);
+
+        // Arquivo sem grade nenhuma: a grade nasce igual à lista (antes a lista dizia 7 cartões e a grade ficava ausente).
+        var order = new Dictionary<string, List<string>>();
+        TzIsland.CardCatalog.ReconcileHome(order, nat);
+        Check("sem CardOrder, a grade nasce na ordem da lista",
+            Show(order["home"]) == "home.clock,home.sound,home.battery", Show(order["home"]));
+
+        // Visitante mantém a posição; os nativos se ordenam nos vãos em volta dele.
+        order = new() { ["home"] = new() { "home.sound", "system.controls", "home.clock", "home.battery" } };
+        TzIsland.CardCatalog.ReconcileHome(order, nat);
+        Check("visitante fica na posição, nativos na ordem da lista",
+            Show(order["home"]) == "home.clock,system.controls,home.sound,home.battery", Show(order["home"]));
+
+        // O bug: o cartão deixado em outra seção era copiado de volta para a grade.
+        order = new() { ["home"] = new() { "home.clock", "home.sound" }, ["system"] = new() { "home.battery" } };
+        TzIsland.CardCatalog.ReconcileHome(order, nat);
+        Check("cartão que mora em outra seção não é puxado de volta",
+            Show(order["home"]) == "home.clock,home.sound" && Show(order["system"]) == "home.battery",
+            Show(order["home"]) + " | " + Show(order["system"]));
+
+        // Arquivo já estragado: um id em duas seções.
+        order = new() { ["home"] = new() { "home.clock", "home.battery" }, ["system"] = new() { "home.battery", "home.sound" } };
+        TzIsland.CardCatalog.ReconcileHome(order, nat);
+        Check("cartão repetido fica só na seção de origem",
+            Show(order["home"]) == "home.clock,home.battery" && Show(order["system"]) == "home.sound",
+            Show(order["home"]) + " | " + Show(order["system"]));
+
+        var again = order.ToDictionary(kv => kv.Key, v => v.Value.ToList());
+        TzIsland.CardCatalog.ReconcileHome(again, nat);
+        var all = order.Values.SelectMany(v => v).ToList();
+        Check("reconciliar é idempotente", again.All(kv => kv.Value.SequenceEqual(order[kv.Key])));
+        Check("nenhum cartão aparece em duas seções", all.Distinct().Count() == all.Count);
     }
 
     static void PlacementTests()
