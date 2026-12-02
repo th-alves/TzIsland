@@ -394,6 +394,51 @@ public static class Log
 
 public record ModuleInfo(string Id, string Glyph, string Title);
 
+/// <summary>
+/// As regras de ordem das listas arrastáveis (barra da ilha e cartões do Início). Ficam num lugar só para a
+/// matemática do índice existir uma vez.
+/// </summary>
+public static class Ordering
+{
+    /// <summary>Ordem efetiva: a salva, sem ids desconhecidos nem repetidos, completada com os que faltam no padrão.</summary>
+    public static List<string> Resolve(IEnumerable<string>? saved, IEnumerable<string> defaults)
+    {
+        var all = defaults.ToList();
+        if (saved == null) return all;
+        var list = saved.Where(all.Contains).Distinct().ToList();
+        if (list.Count == 0) return all;
+        list.AddRange(all.Where(id => !list.Contains(id)));
+        return list;
+    }
+
+    /// <summary>Troca o item com o vizinho (delta ±1). Nulo quando o movimento não muda nada.</summary>
+    public static List<string>? Swap(IEnumerable<string> order, string id, int delta)
+    {
+        var list = order.ToList();
+        int i = list.IndexOf(id), j = i + delta;
+        if (i < 0 || j < 0 || j >= list.Count) return null;
+        (list[i], list[j]) = (list[j], list[i]);
+        return list;
+    }
+
+    /// <summary>
+    /// Move o item para a posição final <paramref name="index"/> da lista atual (com o próprio item dentro). Tirar o
+    /// item desloca o alvo uma casa para a esquerda quando ele estava antes — sem isso, "depois do último" caía no
+    /// fim errado. Nulo quando nada muda.
+    /// </summary>
+    public static List<string>? MoveTo(IEnumerable<string> order, string id, int index)
+    {
+        var list = order.ToList();
+        int i = list.IndexOf(id);
+        if (i < 0) return null;
+        index = Math.Clamp(index, 0, list.Count);
+        if (index > i) index--;
+        if (index == i) return null;
+        list.RemoveAt(i); list.Insert(index, id);
+        return list;
+    }
+}
+
 public static class Modules
 {
     public static readonly ModuleInfo[] All =
@@ -416,21 +461,19 @@ public static class Modules
     public static string Title(string id) => All.FirstOrDefault(m => m.Id == id)?.Title ?? id;
 
     /// <summary>Ids na ordem escolhida pelo usuário (Configurações &gt; Módulos).</summary>
-    public static IEnumerable<string> Order()
-    {
-        var saved = Settings.Current.NavOrder;
-        if (saved == null || saved.Count == 0) return All.Select(m => m.Id);
-        var list = saved.Where(id => All.Any(m => m.Id == id)).Distinct().ToList();
-        list.AddRange(All.Select(m => m.Id).Where(id => !list.Contains(id)));
-        return list;
-    }
+    public static IEnumerable<string> Order() => Ordering.Resolve(Settings.Current.NavOrder, All.Select(m => m.Id));
 
     public static void Move(string id, int delta)
     {
-        var list = Order().ToList();
-        int i = list.IndexOf(id), j = i + delta;
-        if (i < 0 || j < 0 || j >= list.Count) return;
-        (list[i], list[j]) = (list[j], list[i]);
+        if (Ordering.Swap(Order(), id, delta) is not { } list) return;
+        Settings.Current.NavOrder = list;
+        Settings.Apply(SettingsChange.Modules);
+    }
+
+    /// <summary>Move o módulo para uma posição final da barra (arrastar em Configurações &gt; Módulos).</summary>
+    public static void MoveTo(string id, int index)
+    {
+        if (Ordering.MoveTo(Order(), id, index) is not { } list) return;
         Settings.Current.NavOrder = list;
         Settings.Apply(SettingsChange.Modules);
     }
@@ -455,21 +498,20 @@ public static class HomeWidgets
     /// <summary>O cartão aparece no Início? (ausente em HomeHidden = sim)</summary>
     public static bool IsOn(string id) => !Settings.Current.HomeHidden.TryGetValue(id, out var hidden) || !hidden;
 
-    public static IEnumerable<string> Order()
-    {
-        var saved = Settings.Current.HomeOrder;
-        if (saved == null || saved.Count == 0) return All.Select(w => w.Id);
-        var list = saved.Where(id => All.Any(w => w.Id == id)).Distinct().ToList();
-        list.AddRange(All.Select(w => w.Id).Where(id => !list.Contains(id)));
-        return list;
-    }
+    public static IEnumerable<string> Order() => Ordering.Resolve(Settings.Current.HomeOrder, All.Select(w => w.Id));
 
     public static void Move(string id, int delta)
     {
-        var list = Order().ToList();
-        int i = list.IndexOf(id), j = i + delta;
-        if (i < 0 || j < 0 || j >= list.Count) return;
-        (list[i], list[j]) = (list[j], list[i]);
+        if (Ordering.Swap(Order(), id, delta) is not { } list) return;
+        Settings.Current.HomeOrder = list;
+        CardCatalog.SyncHomeNatives();
+        Settings.Apply(SettingsChange.Modules);
+    }
+
+    /// <summary>Move o cartão para uma posição da ordem (arrastar em Configurações &gt; Módulos &gt; Cartões da página Início).</summary>
+    public static void MoveTo(string id, int index)
+    {
+        if (Ordering.MoveTo(Order(), id, index) is not { } list) return;
         Settings.Current.HomeOrder = list;
         CardCatalog.SyncHomeNatives();
         Settings.Apply(SettingsChange.Modules);

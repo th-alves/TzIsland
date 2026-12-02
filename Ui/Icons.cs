@@ -75,6 +75,9 @@ public static class Ico
         ["video"] = "M4 5 h16 a2 2 0 0 1 2 2 v10 a2 2 0 0 1 -2 2 H4 a2 2 0 0 1 -2 -2 V7 a2 2 0 0 1 2 -2 z M10 9 l5 3 l-5 3 z",
         ["chevron-left"] = "M15 6 l-6 6 l6 6",
         ["chevron-right"] = "M9 6 l6 6 l-6 6",
+        ["chevron-up"] = "M6 15 l6 -6 l6 6",
+        ["chevron-down"] = "M6 9 l6 6 l6 -6",
+        ["grip"] = "M9 6 h.01 M9 12 h.01 M9 18 h.01 M15 6 h.01 M15 12 h.01 M15 18 h.01",
         // ---- v2.4
         ["clipboard"] = "M8 2 h8 a1 1 0 0 1 1 1 v2 a1 1 0 0 1 -1 1 H8 a1 1 0 0 1 -1 -1 V3 a1 1 0 0 1 1 -1 z M16 4 h2 a2 2 0 0 1 2 2 v14 a2 2 0 0 1 -2 2 H6 a2 2 0 0 1 -2 -2 V6 a2 2 0 0 1 2 -2 h2",
         ["pin"] = "M12 17 v5 M9 10.76 a2 2 0 0 1 -1.11 1.79 l-1.78 .9 A2 2 0 0 0 5 15.24 V16 a1 1 0 0 0 1 1 h12 a1 1 0 0 0 1 -1 v-.76 a2 2 0 0 0 -1.11 -1.79 l-1.78 -.9 A2 2 0 0 1 15 10.76 V7 a1 1 0 0 1 1 -1 a2 2 0 0 0 0 -4 H8 a2 2 0 0 0 0 4 a1 1 0 0 1 1 1 z",
@@ -108,10 +111,23 @@ public static class Ico
         ["storm"] = "M6 16.3 A7 7 0 1 1 15.7 8 h1.8 a4.5 4.5 0 0 1 2.5 8.2 M13 12 l-3 5 h4 l-3 5",
     };
 
+    // Módulo da ilha -> ícone da mesma família usada na barra lateral. Fica aqui para a ilha e as Configurações
+    // (que agora mostram o ícone ao lado do nome) desenharem exatamente o mesmo símbolo.
+    static readonly Dictionary<string, string> ModuleIcons = new()
+    {
+        ["home"] = "home", ["media"] = "music", ["focus"] = "timer", ["ambience"] = "waves",
+        ["inbox"] = "mail", ["productivity"] = "pen", ["system"] = "monitor", ["files"] = "folder",
+        ["clipboard"] = "clipboard", ["mixer"] = "sliders", ["mirror"] = "camera", ["dictation"] = "mic"
+    };
+
     public static string Path(string id) => D.TryGetValue(id, out var d) ? d : D["music"];
 
     public static IconHost Make(string id, double size = 16, Brush? stroke = null, double thickness = 1.7)
         => new(D.TryGetValue(id, out var d) ? d : D["music"], size, stroke ?? K.Fg, thickness);
+
+    /// <summary>Ícone de um módulo da ilha ("ai" usa a faísca da marca e é tratado por quem chama).</summary>
+    public static IconHost Module(string id, double size = 16, Brush? stroke = null, double thickness = 1.7)
+        => Make(ModuleIcons.TryGetValue(id, out var n) ? n : id, size, stroke, thickness);
 }
 
 /// <summary>
