@@ -57,7 +57,7 @@ public sealed class FocusPage : PageBase, IFrameSink
     bool? _lastP, _lastT, _lastS;
     bool _lastTTouched;
     int _lastChip = -2, _lastGlasses, _lastLaps = -1;
-    string _lastPhase = "";
+    FocusPhase? _lastPhase;
 
     static Button Circle(string glyph, string tip, Action click, double size, bool primary, double gs = 12)
         => FK.RoundButton(glyph, tip, click, size, primary ? K.White : K.Track, primary ? K.Ink : K.Fg, gs);
@@ -217,7 +217,7 @@ public sealed class FocusPage : PageBase, IFrameSink
         _glowS.Snap(F.Pomo.Running ? 1 : 0);
         _waveS.Snap(F.Timer.Running ? 1 : 0);
         _resetS.Snap(F.Timer.Touched ? 1 : 0);
-        _lastP = _lastT = _lastS = null; _lastChip = -2; _lastLaps = -1; _lastPhase = "";
+        _lastP = _lastT = _lastS = null; _lastChip = -2; _lastLaps = -1; _lastPhase = null;
         SyncWater(true);
         F.Tick += OnTick;
         Frame(0);
@@ -366,7 +366,8 @@ public sealed class FocusPage : PageBase, IFrameSink
             Set(_pFoot, pm.Phase == FocusPhase.Focus ? $"{cfg.FocusMinutes}m foco / {cfg.ShortBreakMinutes}m pausa" : pm.Phase == FocusPhase.ShortBreak ? "Respire fundo" : "Pausa longa merecida");
         }
         if (pRun != _lastP) { SetPlay(_pPlay, pRun, K.Fg, 12); if (_lastP != null) _popP.Hit(); _lastP = pRun; }
-        if (pm.Phase.ToString() != _lastPhase) { if (_lastPhase != "") _popP.Hit(1.2); _lastPhase = pm.Phase.ToString(); }
+        // Comparação de enum em vez de ToString(): isto roda a cada quadro e a string só servia para detectar mudança.
+        if (pm.Phase != _lastPhase) { if (_lastPhase != null) _popP.Hit(1.2); _lastPhase = pm.Phase; }
         _ringS.To(pm.Progress, 0, 90, 17);
         _ringS.Step(dt);
         _ring.Progress = _ringS.Value;

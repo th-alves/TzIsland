@@ -18,6 +18,7 @@ public static class MotionHost
     static bool _on;
     static long _last;
     static bool _paused;
+    static bool _stepping;      // já dentro de um passo por quadro (ver OnRender)
 
     /// <summary>
     /// Pausado quando a ilha está oculta, a sessão está bloqueada ou a máquina dormindo —
@@ -72,28 +73,37 @@ public static class MotionHost
 
     static void OnRender(object? sender, EventArgs e)
     {
-        long now = Stopwatch.GetTimestamp();
-        double dt = (now - _last) / (double)Stopwatch.Frequency;
-        _last = now;
-        dt = Math.Clamp(dt, 0, 0.25);      // volta de suspensão: não teleporta o estado
-        MotionStats.Sample(dt);
-        // Um passo por quadro entregue pelo vsync: acumular espera aqui vira soluço entre quadros.
-        Now += dt;
-
-        // Custo do app por quadro (não o intervalo do vsync): é o número que compara máquinas, taxas de
-        // atualização e versões. O intervalo diz quando o quadro chegou; este diz quanto trabalho houve.
-        long work0 = Stopwatch.GetTimestamp();
-        Buffer.Clear();
-        Buffer.AddRange(Sinks);
-        bool any = false;
-        foreach (var s in Buffer)
+        // Um SetWindowPos/UpdateLayout DENTRO de um passo (o canvas que encolhe quando o recolhimento assenta)
+        // faz o WPF processar o WM_SIZE na hora e voltar aqui pelo MediaContext.Resize: o segundo passo limpava
+        // o Buffer no meio da enumeração do primeiro ("Collection was modified"). Um passo por quadro, sempre.
+        if (_stepping) return;
+        _stepping = true;
+        try
         {
-            if (!Sinks.Contains(s)) continue;          // foi detachado no meio do quadro
-            if (s.Step(dt)) any = true;
-            else Sinks.Remove(s);
+            long now = Stopwatch.GetTimestamp();
+            double dt = (now - _last) / (double)Stopwatch.Frequency;
+            _last = now;
+            dt = Math.Clamp(dt, 0, 0.25);      // volta de suspensão: não teleporta o estado
+            MotionStats.Sample(dt);
+            // Um passo por quadro entregue pelo vsync: acumular espera aqui vira soluço entre quadros.
+            Now += dt;
+
+            // Custo do app por quadro (não o intervalo do vsync): é o número que compara máquinas, taxas de
+            // atualização e versões. O intervalo diz quando o quadro chegou; este diz quanto trabalho houve.
+            long work0 = Stopwatch.GetTimestamp();
+            Buffer.Clear();
+            Buffer.AddRange(Sinks);
+            bool any = false;
+            foreach (var s in Buffer)
+            {
+                if (!Sinks.Contains(s)) continue;          // foi detachado no meio do quadro
+                if (s.Step(dt)) any = true;
+                else Sinks.Remove(s);
+            }
+            if (!any || Sinks.Count == 0) Stop();
+            MotionStats.SampleWork((Stopwatch.GetTimestamp() - work0) / (double)Stopwatch.Frequency);
         }
-        if (!any || Sinks.Count == 0) Stop();
-        MotionStats.SampleWork((Stopwatch.GetTimestamp() - work0) / (double)Stopwatch.Frequency);
+        finally { _stepping = false; }
     }
 }
 

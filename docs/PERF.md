@@ -13,7 +13,7 @@ TzIsland.exe --bench 10
 # expandido no Início
 TzIsland.exe --bench 10 --expanded
 
-# a régua longa (10 min), como no levantamento inicial
+# a régua longa (10 min POR RODADA, 3 rodadas), como no levantamento inicial
 TzIsland.exe --bench 600
 
 # no tamanho máximo do modo livre (aceita min, max ou 820x400)
@@ -26,11 +26,14 @@ O modo `--bench` sobe o app completo (serviços, ilha, tique), **não** passa pe
 não uma segunda instância — e ao final imprime:
 
 ```
-bench 10s (recolhido · após 3 s) · CPU 0,0% · RAM 99 MB · repouso: p50 6,7 · p95 10,0 ms · 24 quadros (0 longos) · trabalho p95 0,56 ms · 0 consumidor(es): nenhum
-bench 10s (expandido · após 1,5 s) · CPU 0,0% · RAM 116 MB · repouso: nenhum quadro (p95 n/d) · abertura: p95 16,7 ms em 122 quadros
+bench 10s (recolhido · 3 rodadas · após 1,5 s) · CPU 0,0% · RAM 97 MB · pico 100 MB · aloca 0,01 MB/s · handles 43 GDI / 47 USER · áudio: espectro desligado · repouso: nenhum quadro (p95 n/d)
+  r1 · CPU 0,0% · RAM 96 MB · pico 100 MB · aloca 0,01 MB/s · 43 GDI / 47 USER · p95 n/d · 0 quadros
+  r2 · CPU 0,0% · RAM 97 MB · pico 100 MB · aloca 0,00 MB/s · 43 GDI / 47 USER · p95 n/d · 0 quadros
+  r3 · CPU 0,4% · RAM 98 MB · pico 100 MB · aloca 0,01 MB/s · 43 GDI / 44 USER · p95 n/d · 0 quadros
+bench 10s (expandido · 3 rodadas · após 1,6 s) · CPU 0,0% · RAM 118 MB · pico 189 MB · aloca 0,02 MB/s · handles 46 GDI / 49 USER · áudio: espectro desligado · repouso: nenhum quadro (p95 n/d) · abertura: p95 20,0 ms em 112 quadros
 ```
 
-A medição leva **mais de 1,5 s** que o N pedido: esse primeiro trecho é a abertura, descartada do repouso.
+A medição roda **três vezes** e publica a **mediana** na linha principal, com uma linha por rodada abaixo — a variação entre execuções é ~10 ms, então valor isolado não compara versões. O N é **por rodada** (a medição toda leva ~3×N). Antes do relógio contar, ela leva **mais de 1,5 s** que o N pedido: esse primeiro trecho é a abertura, descartada do repouso.
 A mesma linha é gravada em `%AppData%\TzIsland\bench.txt` (o app é `WinExe`, então o console nem
 sempre está disponível). As três medidas também aparecem no cartão **Diagnóstico** das Configurações e
 no relatório copiável (`Ctrl+Shift+M` continua mostrando o medidor de quadro da própria ilha).
@@ -43,6 +46,14 @@ no relatório copiável (`Ctrl+Shift+M` continua mostrando o medidor de quadro d
   É o número que uma mudança de código muda, e o único comparável entre telas de taxas diferentes.
 - **consumidor(es)**: quem está pedindo quadros no fim da janela (`MotionLoop`, `EqBars`, `WaveTrack`…).
   `nenhum` é o estado saudável de repouso; nomes ali explicam de onde vêm os quadros.
+- **pico**: maior memória privada desde a abertura, incluindo a captura do vidro e a primeira composição —
+  é o custo transitório que a RAM de repouso esconde (o expandido mediu 189 MB de pico contra 118 MB parado).
+- **aloca**: memória gerenciada alocada por segundo no intervalo; no repouso fica em ~0,02 MB/s e valores
+  altos apontam pressão de GC (lixo por quadro), não uso de memória.
+- **handles**: objetos GDI e USER do processo. Região, pincel ou janela vazando aparece aqui antes de aparecer
+  na CPU; no repouso o app fica em ~43 GDI / ~47 USER.
+- **áudio**: estado do espectro (`desligado`, `ligado (N)` ou `pedido sem captura`). Sem isso, "recolhido" pode
+  significar ocioso (0 quadros) ou com som saindo (~660 quadros por 10 s) — condições que não se comparam.
 
 ## Baseline — 30/11/2026 (Release, 10 s)
 
@@ -130,3 +141,26 @@ expandido: a maior parte do tempo de vida do app é recolhido, e foi ali que o t
   animação visível. Medir com `--bench` **na bateria** para ver o ganho real; na tomada o modo fica inativo.
 - O baseline acima já inclui as mudanças estruturais da Etapa 23 (captura de vidro em 50%, tique único,
   microfone sob demanda, previews de 1024 px).
+
+## Onde vão os MB e quem acorda a CPU (01/12/2026)
+
+Perfil do processo com o app expandido e parado (`dotnet-counters collect --counters System.Runtime`):
+
+| Medida | Valor | Leitura |
+|---|---|---|
+| Heap gerenciado (GC) | **9,5 MB** | ~8% dos 118 MB privados: a memória não está no GC |
+| Alocação | 0,03–0,07 MB/s | sem pressão de GC em repouso; não há lixo por quadro |
+| Working set | 232 MB | 118 MB privados + ~113 MB de páginas compartilhadas (runtime, D3D, fontes) |
+| Handles | 42–47 GDI / 44–49 USER | estáveis entre rodadas; a região por quadro não vaza |
+| Timers CLR ativos | 1 | só o tique de 1 s; os demais existem apenas enquanto o uso pede |
+| JIT | 98 ms no 1º segundo | custo de abertura — argumento para o ReadyToRun do item de empacotamento |
+
+O **pico** escala com a área da janela: 158 MB em 460×240, 196 MB em 760×356 e 247 MB em 900×520
+(RAM parada 115/125/152 MB). O heap gerenciado fica em 9,5 MB nos três tamanhos, então os ~70–80 MB
+transitórios do padrão são superfície **nativa** — captura do vidro e renderização —, não objetos
+gerenciados. É exatamente o alvo de "captura em meia resolução" e "vidro pré-borrado".
+
+**Energia:** duas capturas de 20 s com `powercfg -energy` (elevado), uma com o app fechado e outra com
+o app aberto e parado, **não citam o TzIsland**: nenhum pedido de disponibilidade do sistema, wake timer
+ou pedido de resolução de timer. Os pedidos de timer de 10 ms do relatório são do Freebuff.exe e do
+Discord.exe. Limite: a janela de 20 s não exercita mídia tocando nem foco rodando.

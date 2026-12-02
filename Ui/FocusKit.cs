@@ -131,6 +131,15 @@ public sealed class RingProgress : FrameworkElement
     static Pen Mk(Brush b, double t) => new(b, t) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
 
     static readonly Brush Arc = Brushes.White;
+    // O pincel do arco não muda por quadro: antes um Pen novo era alocado a cada redesenho do anel.
+    static readonly Pen ArcPen = NewArcPen();
+
+    static Pen NewArcPen()
+    {
+        var p = new Pen(Arc, 5) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+        p.Freeze();
+        return p;
+    }
 
     protected override void OnRender(DrawingContext dc)
     {
@@ -148,7 +157,7 @@ public sealed class RingProgress : FrameworkElement
             ctx.ArcTo(end, new Size(r, r), 0, _p > 0.5, SweepDirection.Clockwise, true, false);
         }
         g.Freeze();
-        dc.DrawGeometry(null, new Pen(Arc, 5) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round }, g);
+        dc.DrawGeometry(null, ArcPen, g);
         if (_glow > 0.02)
         {
             var halo = new SolidColorBrush(Color.FromArgb((byte)(90 * _glow), 255, 255, 255));

@@ -308,7 +308,15 @@ public static class HitRegion
             double ear = Ear(h);
             rects = Notch(x, y, pw, ph, (int)Math.Round(ear * dpi), (int)Math.Round(NotchBottom(radius, w, h, ear) * dpi));
         }
-        return Grow(rects, grow);
+        // Dilata no próprio vetor: Island roda por quadro enquanto a forma se move e uma segunda lista por
+        // chamada era alocação de graça (Grow continua existindo para quem quer uma cópia).
+        if (grow > 0)
+            for (int i = 0; i < rects.Count; i++)
+            {
+                var r = rects[i];
+                rects[i] = new Int32Rect(r.X - grow, r.Y - grow, r.Width + 2 * grow, r.Height + 2 * grow);
+            }
+        return rects;
     }
 
 }

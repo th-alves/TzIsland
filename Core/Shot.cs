@@ -7,6 +7,7 @@ namespace TzIsland;
 /// Harness de verificação visual (uso de desenvolvimento). Renderiza a ilha em PNG no estado pedido,
 /// sem depender de alguém olhando a tela a cada mudança:
 ///   TzIsland.exe --shot pasta\ [--state collapsed|banner|expanded] [--page media] [--scale 1.5] [--style floating]
+///   TzIsland.exe --shot pasta\ --look liquid|dark|solid                (confere um tema sem mexer nas preferências)
 ///   TzIsland.exe --shot pasta\ --dpi 150                       (um caso, em 150% de DPI)
 ///   TzIsland.exe --shot pasta\ --matrix [--state expanded]     (4 DPIs × Clássico/Flutuante)
 /// A janela é criada fora do fluxo normal (sem mutex, sem bandeja, sem serviços) e fecha ao terminar.
@@ -14,7 +15,7 @@ namespace TzIsland;
 /// capturada, então é seguro rodar em CI (e o código de saída vira 1 se algum caso sair em branco).
 public static class Shot
 {
-    public readonly record struct Args(string Dir, string State, string? Page, double Scale, double Dpi, bool Matrix)
+    public readonly record struct Args(string Dir, string State, string? Page, double Scale, double Dpi, bool Matrix, string? Look)
     {
         /// <summary>Densidades que o Windows entrega de verdade (100%, 125%, 150% e 200%).</summary>
         public static readonly int[] Dpis = { 100, 125, 150, 200 };
@@ -30,7 +31,7 @@ public static class Shot
         double scale = double.TryParse(Val("--scale"), NumberStyles.Float, CultureInfo.InvariantCulture, out var sc) && sc > 0 ? sc : 1;
         double dpi = double.TryParse(Val("--dpi"), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? Math.Clamp(d, 50, 400) : 0;
         return new Args(a[i + 1], (Val("--state") ?? "collapsed").ToLowerInvariant(), Val("--page"),
-            Math.Clamp(scale, 0.5, 3), dpi, a.Contains("--matrix"));
+            Math.Clamp(scale, 0.5, 3), dpi, a.Contains("--matrix"), Val("--look")?.ToLowerInvariant());
     }
 
     /// <summary>Tamanho real do PNG e fração de pixels com alfa (o quanto foi de fato desenhado).</summary>

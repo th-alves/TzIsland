@@ -45,6 +45,11 @@ internal static class Native
     [DllImport("user32.dll", SetLastError = true)] public static extern bool AddClipboardFormatListener(IntPtr h);
     [DllImport("user32.dll", SetLastError = true)] public static extern bool RemoveClipboardFormatListener(IntPtr h);
     [DllImport("user32.dll")] public static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonitorEnumProc cb, IntPtr data);
+    // Região montada de uma vez (ExtCreateRegion) em vez de um CreateRectRgn+CombineRgn por retângulo: a silhueta
+    // tem dezenas de faixas e isto era o gasto maior de cada quadro do morph da ilha.
+    public const int RDH_RECTANGLES = 1;
+    [StructLayout(LayoutKind.Sequential)] public struct RGNDATAHEADER { public int dwSize, iType, nCount, nRgnSize; public RECT rcBound; }
+    [DllImport("gdi32.dll")] public static extern IntPtr ExtCreateRegion(IntPtr xform, uint bytes, IntPtr data);
     [DllImport("gdi32.dll")] public static extern IntPtr CreateRectRgn(int l, int t, int r, int b);
     [DllImport("gdi32.dll")] public static extern int CombineRgn(IntPtr dst, IntPtr src1, IntPtr src2, int mode);
     [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr h);

@@ -32,6 +32,12 @@ public sealed class SpectrumService
         for (int i = 0; i < N; i++) _win[i] = (float)(0.5 - 0.5 * Math.Cos(2 * Math.PI * i / (N - 1)));
     }
 
+    /// <summary>
+    /// Quantos consumidores pediram o espectro (0 = captura parada). É o que separa "recolhido ocioso" de
+    /// "recolhido com som saindo": as duas condições têm contagem de quadros e p95 diferentes no `--bench`.
+    /// </summary>
+    public int Consumers { get { lock (_lock) return _refs; } }
+
     public void Acquire() { lock (_lock) { if (++_refs == 1) Start(); } }
     public void Release() { lock (_lock) { if (_refs > 0 && --_refs == 0) Stop(); } }
 

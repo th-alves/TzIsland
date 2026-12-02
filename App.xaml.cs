@@ -8,6 +8,8 @@ public partial class App : Application
     bool _primary;                    // esta é a instância dona da ilha (só ela mexe na marca de abertura)
     int _bench;                       // segundos de medição (--bench); 0 = execução normal
     (double w, double h)? _benchSize; // tamanho expandido usado só na medição (--size), nunca gravado
+    readonly List<BenchRun> _runs = new();   // rodadas da medição atual (--bench)
+    (bool expanded, double settleSec, double openP95, long openFrames) _benchCtx;   // preenchido quando a ilha assenta
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -94,7 +96,8 @@ public partial class App : Application
 
     /// <summary>
     /// Modo de medição: o app sobe completo (serviços, ilha, tique) e depois de N segundos imprime
-    /// CPU médio do processo, RAM privada e p95 de quadro em stdout e em bench.txt. É a régua de
+    /// CPU médio, RAM privada, pico, alocação por segundo, handles GDI/USER e p95 de quadro em stdout e em
+    /// bench.txt: três rodadas por medição, com a mediana na linha principal. É a régua de
     /// qualquer decisão de desempenho — sem depender de alguém olhar a tela.
     /// </summary>
     void StartBench(bool expanded)
@@ -106,7 +109,6 @@ public partial class App : Application
         // de CPU só passam a contar depois disso: piso de 1,5 s e, na expandida, espera o laço parar (assentar
         // é exatamente o motor deixar de pedir quadros) — com teto para animação desligada ou sempre animando.
         var clock = Stopwatch.StartNew();
-        double settleSec = 0, openP95 = 0; long openFrames = 0;
         var settle = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         settle.Tick += (_, _) =>
         {
@@ -116,56 +118,107 @@ public partial class App : Application
             double elapsed = clock.Elapsed.TotalSeconds;
             if (elapsed < (MotionHost.Running ? BenchSettleMax : BenchSettle)) return;
             settle.Stop();
-            settleSec = elapsed;
-            if (expanded)
-            {
-                // A abertura não se perde: vira número próprio (custo de animar) em vez de contaminar o repouso.
-                openP95 = MotionStats.Percentile(0.95);
-                openFrames = MotionStats.Frames;
-            }
-            MotionStats.Reset();
-            Perf.Prime();
-            var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(_bench) };
-            t.Tick += (_, _) =>
-            {
-                t.Stop();
-                Perf.Sample();
-                string state = expanded ? (_benchSize is { } b ? $"expandido {b.w:0}x{b.h:0}" : "expandido") : "recolhido";
-                // Sem quadro o p95 é 0 por falta de amostra, não por desempenho: dizer "n/d" evita ler
-                // "p95 0,0" como ótimo e evita usar como gate um número que não existe.
-                string dwell;
-                if (MotionStats.Frames == 0) dwell = "nenhum quadro (p95 n/d)";
-                else
-                {
-                    string longs = MotionStats.LongFrames == 1 ? "1 longo" : $"{MotionStats.LongFrames} longos";
-                    dwell = $"p50 {MotionStats.Percentile(0.5):0.0} · p95 {Perf.P95:0.0} ms · {MotionStats.Frames} quadros ({longs})";
-                }
-                // Trabalho por quadro ao lado do intervalo: o intervalo depende do monitor e do vsync; o trabalho
-                // é o que uma mudança de código muda. Sem ele, "p95 12 ms" não distingue app pesado de tela de 144 Hz.
-                string line = $"bench {_bench}s ({state} · após {settleSec:0.#} s) · CPU {Perf.CpuPercent:0.0}% · RAM {Perf.RamMb:0} MB · repouso: {dwell}";
-                if (MotionStats.Frames > 0) line += $" · trabalho p95 {MotionStats.WorkPercentile(0.95):0.00} ms · {MotionHost.SinksCount} consumidor(es): {MotionHost.Active}";
-                if (openFrames > 0) line += $" · abertura: p95 {openP95:0.0} ms em {openFrames} quadros";
-                // 250 ms é o teto do clamp de dt no MotionHost: um p95 nesse valor não é lentidão do app, é o
-                // vsync parando (tela dormindo, janela ocluída). No recolhido, zero quadro também acusa que
-                // nada foi apresentado no intervalo. Nos dois casos a medição não vale — e é melhor dizer isso
-                // do que entregar um número que parece ótimo.
-                // No recolhido, zero quadro só acusa defeito se havia alguém pedindo quadro: sem consumidor o
-                // repouso é o laço desligado (Etapa 36), não o vsync parado.
-                if (Math.Max(Perf.P95, openP95) >= 250 || (!expanded && MotionStats.Frames == 0 && MotionHost.SinksCount > 0))
-                    line += " · AVISO: vsync interrompido (tela dormindo/ocluída) — medição inválida, repita com a tela ligada";
-                try { Console.WriteLine(line); } catch { }
-                try { File.WriteAllText(Path.Combine(Settings.DataDir, "bench.txt"), line + Environment.NewLine); } catch (Exception ex) { Log.Write(ex); }
-                Shutdown();
-            };
-            t.Start();
+            // A abertura não se perde: vira número próprio (custo de animar) em vez de contaminar o repouso.
+            _benchCtx = (expanded, elapsed, expanded ? MotionStats.Percentile(0.95) : 0, expanded ? MotionStats.Frames : 0);
+            ArmRound();
         };
         settle.Start();
     }
+
+    /// <summary>
+    /// Uma rodada: zera as estatísticas, reinicia as bases de CPU e de alocação e conta <c>_bench</c> segundos.
+    /// Depois repete até fechar <see cref="BenchRounds"/>: uma leitura isolada varia ~10 ms entre execuções, então
+    /// o que compara versões é a mediana — as linhas individuais ficam abaixo dela para a variação não desaparecer.
+    /// </summary>
+    void ArmRound()
+    {
+        MotionStats.Reset();
+        Perf.Prime();
+        var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(_bench) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            Perf.Sample();
+            _runs.Add(new BenchRun(Perf.CpuPercent, Perf.RamMb, Perf.PeakRamMb, Perf.AllocMbPerSec,
+                Perf.GdiHandles, Perf.UserHandles, MotionStats.Percentile(0.5), Perf.P95,
+                MotionStats.Frames, MotionStats.LongFrames, MotionStats.WorkPercentile(0.95),
+                MotionHost.SinksCount, MotionHost.Active, AudioState()));
+            if (_runs.Count < BenchRounds) { ArmRound(); return; }
+            PrintBench();
+            Shutdown();
+        };
+        t.Start();
+    }
+
+    /// <summary>
+    /// Mediana das rodadas na linha principal, com as três leituras abaixo. p95 e trabalho só entram na mediana
+    /// das rodadas que tiveram amostra: incluir um "0 quadros" (repouso saudável) inventaria um p95 ótimo que
+    /// não existe.
+    /// </summary>
+    void PrintBench()
+    {
+        var (expanded, settleSec, openP95, openFrames) = _benchCtx;
+        string state = expanded ? (_benchSize is { } b ? $"expandido {b.w:0}x{b.h:0}" : "expandido") : "recolhido";
+        var sampled = _runs.Where(r => r.Frames > 0).ToList();
+        // Mediana por campo, sem repetir o seletor em cada número da linha.
+        double MedOf(Func<BenchRun, double> pick) => Med(_runs.Select(pick));
+        double MedSampled(Func<BenchRun, double> pick) => Med(sampled.Select(pick));
+        var audios = _runs.Select(r => r.Audio).Distinct().ToList();
+        string audio = audios.Count == 1 ? audios[0] : "variou: " + string.Join(" / ", audios);
+        // Sem quadro o p95 é 0 por falta de amostra, não por desempenho: dizer "n/d" evita ler
+        // "p95 0,0" como ótimo e evita usar como gate um número que não existe.
+        string dwell = sampled.Count == 0
+            ? "nenhum quadro (p95 n/d)"
+            : $"p50 {MedSampled(r => r.P50):0.0} · p95 {MedSampled(r => r.P95):0.0} ms · {MedOf(r => r.Frames):0} quadros ({MedOf(r => r.Longs):0} longos)";
+        // Trabalho por quadro ao lado do intervalo: o intervalo depende do monitor e do vsync; o trabalho
+        // é o que uma mudança de código muda. Sem ele, "p95 12 ms" não distingue app pesado de tela de 144 Hz.
+        string line = $"bench {_bench}s ({state} · {_runs.Count} rodadas · após {settleSec:0.#} s) · CPU {MedOf(r => r.Cpu):0.0}% · RAM {MedOf(r => r.Ram):0} MB · pico {MedOf(r => r.Peak):0} MB · aloca {MedOf(r => r.Alloc):0.00} MB/s · handles {MedOf(r => r.Gdi):0} GDI / {MedOf(r => r.User):0} USER · áudio: {audio} · repouso: {dwell}";
+        if (sampled.Count > 0)
+            line += $" · trabalho p95 {MedSampled(r => r.Work):0.00} ms · {_runs[^1].Sinks} consumidor(es): {_runs[^1].Active}";
+        if (openFrames > 0) line += $" · abertura: p95 {openP95:0.0} ms em {openFrames} quadros";
+        // 250 ms é o teto do clamp de dt no MotionHost: um p95 nesse valor não é lentidão do app, é o vsync parando
+        // (tela dormindo, janela ocluída). No recolhido, zero quadro também acusa que nada foi apresentado no
+        // intervalo. Nos dois casos a medição não vale — e é melhor dizer isso do que entregar um número que parece ótimo.
+        // No recolhido, zero quadro só acusa defeito se havia alguém pedindo quadro: sem consumidor o repouso é o
+        // laço desligado (Etapa 36), não o vsync parado.
+        if (openP95 >= 250 || _runs.Any(r => r.P95 >= 250 || (!expanded && r.Frames == 0 && r.Sinks > 0)))
+            line += " · AVISO: vsync interrompido (tela dormindo/ocluída) — medição inválida, repita com a tela ligada";
+        var lines = new List<string> { line };
+        for (int i = 0; i < _runs.Count; i++)
+        {
+            var r = _runs[i];
+            string frames = r.Frames == 0 ? "p95 n/d · 0 quadros" : $"p95 {r.P95:0.0} ms · {r.Frames} quadros ({(r.Longs == 1 ? "1 longo" : $"{r.Longs} longos")})";
+            lines.Add($"  r{i + 1} · CPU {r.Cpu:0.0}% · RAM {r.Ram:0} MB · pico {r.Peak:0} MB · aloca {r.Alloc:0.00} MB/s · {r.Gdi} GDI / {r.User} USER · {frames}");
+        }
+        try { foreach (var l in lines) Console.WriteLine(l); } catch { }
+        try { File.WriteAllText(Path.Combine(Settings.DataDir, "bench.txt"), string.Join(Environment.NewLine, lines) + Environment.NewLine); } catch (Exception ex) { Log.Write(ex); }
+    }
+
+    /// <summary>Mediana; com número par de amostras, a média das duas centrais.</summary>
+    static double Med(IEnumerable<double> values)
+    {
+        var a = values.OrderBy(v => v).ToArray();
+        if (a.Length == 0) return 0;
+        return a.Length % 2 == 1 ? a[a.Length / 2] : (a[a.Length / 2 - 1] + a[a.Length / 2]) / 2;
+    }
+
+    /// <summary>Quem está pedindo o espectro agora: é o que separa "recolhido ocioso" de "recolhido com som saindo".</summary>
+    static string AudioState()
+    {
+        int n = Svc.Spectrum.Consumers;
+        if (n == 0) return "espectro desligado";
+        return Svc.Spectrum.Live ? $"espectro ligado ({n})" : $"espectro pedido ({n}), captura parada";
+    }
+
+    sealed record BenchRun(double Cpu, double Ram, double Peak, double Alloc, int Gdi, int User,
+                           double P50, double P95, long Frames, long Longs, double Work, int Sinks, string Active, string Audio);
 
     /// <summary>Piso da espera antes de medir: cobre a animação de abrir em qualquer tamanho.</summary>
     const double BenchSettle = 1.5;
     /// <summary>Teto da espera: animação desligada, presa ou algo animando sem parar não podem travar a medição.</summary>
     const double BenchSettleMax = 3.0;
+    /// <summary>Rodadas por medição: a mediana é o que compara versões; uma leitura isolada varia ~10 ms.</summary>
+    const int BenchRounds = 3;
 
     /// <summary>
     /// Tamanho da medição: `--bench 10 --expanded --size max` (900×520), `--size min` (460×240) ou `--size 820x400`.
@@ -207,6 +260,15 @@ public partial class App : Application
         int si = Array.IndexOf(args, "--style");
         if (si >= 0 && si + 1 < args.Length)
             Settings.Current.Style = args[si + 1].Equals("floating", StringComparison.OrdinalIgnoreCase) ? IslandStyle.Floating : IslandStyle.Classic;
+        // --look: dá para fotografar cada tema sem depender do que está salvo (nada é gravado no settings.json).
+        int li = Array.IndexOf(args, "--look");
+        if (li >= 0 && li + 1 < args.Length)
+            Settings.Current.Look = args[li + 1].ToLowerInvariant() switch
+            {
+                "liquid" => IslandLook.LiquidGlass,
+                "dark" => IslandLook.DarkGlass,
+                _ => IslandLook.SolidBlack
+            };
 
         // --settings: fotografa a janela de Configurações (útil para conferir abas novas).
         if (args.Contains("--settings"))
@@ -219,6 +281,11 @@ public partial class App : Application
                 try
                 {
                     sw.SelectTabForShot(tab);
+                    sw.UpdateLayout();
+                    // --scroll: rola a aba até uma seção antes do PNG (as abas longas passam da altura da janela).
+                    int sc = Array.IndexOf(args, "--scroll");
+                    if (sc >= 0 && sc + 1 < args.Length && double.TryParse(args[sc + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out var offset))
+                        sw.ScrollForShot(offset);
                     sw.UpdateLayout();
                     Log.Write("shot: " + Shot.Save((FrameworkElement)sw.Content, sw.Width, sw.Height, shot.Dir, "settings-" + tab, shot.Scale));
                 }
