@@ -357,3 +357,30 @@ Todos os itens abaixo precisam ser testados por você no primeiro `dotnet run`; 
 - ✅ **Instalador:** o `installer.iss` levava só `publish\TzIsland.exe` — os `.mp3` ficariam de fora da instalação. Agora leva `publish\Sounds\*.mp3`; o `dotnet publish` já copia a pasta (conferido na saída) e o Velopack empacota o `publish` inteiro.
 - ⚠️ **Não ouvido por mim:** a escolha saiu de título, descrição, autor, licença, duração, nível e uniformidade **medidos** com NAudio — não de escuta. Emenda de loop: o salto entre o último e o primeiro sample ficou entre 0,0000 e 0,002 (abaixo de -54 dBFS) nos oito, o que descarta clique; não garante, porém, que o trecho emende musicalmente (o lo-fi tem 32 s e reinicia).
 - ✅ **Verificado:** build 0 erros, **181/181** testes, `--bench 3` (CPU 1,8%, 235 quadros, 0 longos), `dotnet publish` com `Sounds/` completo (8 arquivos, 9 MB).
+
+## Etapa 43 — Três temas, três materiais
+- ✅ **Os temas deixaram de convergir:** em 100% de opacidade Liquid Glass, Dark Glass e Solid Black mostravam o mesmo desenho. Cada um virou um material próprio em `ApplyLook`: vidro claro com reflexo no topo e desfoque amplo, vidro fumê mais denso e mate com desfoque curto, e preto opaco sem captura nem desfoque. A opacidade passou a ajustar cada tema **dentro** do próprio material em vez de empurrar todos para o mesmo ponto.
+- ✅ **Faixa de vidro no cabeçalho** (`_headerFrost`/`_headerBlur`): a mesma captura, desfocada a 90 px (contra 30 do resto) e recortada na altura do cabeçalho — só em Liquid e Dark. Antes o topo da ilha lia como uma tarja mais escura sobre o vidro, sem o afundamento que a linha de título pedia.
+- ✅ **A pílula recolhida ganhou captura:** ela nascia sem fundo (só o tint), porque a captura só acontecia na abertura expandida.
+- ✅ **Halo preso à ilha:** a sombra mora numa janela topmost separada, então esconder a ilha (jogo ou vídeo em tela cheia) deixava o halo pairando sobre a tela. `SyncShadowWindow` acompanha o `IsVisibleChanged`.
+- ✅ **Configurações explica o tema:** o combo passou a se chamar "Tema da ilha", com nota descrevendo os três materiais, e a linha de resumo mostra o tema escolhido junto de opacidade e desfoque.
+- ✅ **`--shot --look liquid|dark|solid`:** fotografa um tema sem gravar nada no `settings.json` — antes só dava para conferir o tema que já estava salvo.
+- ⚠️ **Não verificado em execução:** os três temas foram conferidos em render (`--shot --look`), não com a ilha sobre janelas reais; o blur do cabeçalho sobre fundo claro e escuro real segue sem olho humano.
+
+## Etapa 44 — Módulos e cartões do Início arrastáveis
+- ✅ **Cartões em vez de linhas:** as duas listas de Configurações > Módulos ("Módulos Corporativos" e "Cartões da página Início") eram linhas com setinhas; agora são cartões arrastáveis com alça, ícone, nome e interruptor, e cada seção traz uma **prévia** do resultado (faixa de ícones da barra e grade de 3 colunas do Início, com "Tocando agora" em duas). A ordem deixou de ser abstrata.
+- ✅ **Um só componente para as duas listas:** `DragGroup` (formato do arraste, ordem atual, os dois movimentos e as palavras do menu) + duas instâncias — `ModuleDrag` e `HomeDrag`. `DragCard` monta o cartão, o menu do botão direito e calcula o índice do alvo; antes isso era duas cópias com lambdas próprias.
+- ✅ **Cursor correto:** o cartão precisa de `AllowDrop = true`; sem ele o WPF não levanta `DragOver`/`Drop` e o Windows mostra o cursor de proibido — a primeira versão parecia "não arrastar" por isso.
+- ✅ **Matemática do índice num lugar só** (`Core/Ordering`: `Resolve`, `Swap`, `MoveTo`): `Modules` e `HomeWidgets` viraram cascas finas sobre ela. `MoveTo` corrige a posição quando o item sai de antes do alvo — sem isso, "depois do último" caía no lugar errado.
+- ✅ **`armed` não é código morto:** soltar o botão sem ter arrastado precisa zerar `armed`; sem isso, um clique solto seguido de arrastar outro cartão por cima iniciava um arraste acidental. Ficou com comentário para não ser removido de novo.
+- ✅ **Cortes da revisão:** `HomePreview` perdeu o array de ocupação e o `while` (o cursor está sempre na primeira célula livre); `FirstScroll` virou `SettingsWindow.ScrollForShot`; `Tag = id` e o `lit` paralelo saíram.
+- ✅ **Verificado:** build 0 erros, **181/181** testes, e dois renders da aba (`shots/settings-3@1x.png`, com e sem `--scroll 640`) conferidos a olho — mesmo layout de antes.
+- ⚠️ **Não verificado com mouse real:** o gesto de arrastar e soltar não foi exercitado (o harness `--shot` não simula entrada). O cursor "válido" e a ordem resultante dependem dessa conferência.
+
+## Etapa 45 — Um passo por quadro, região única e medição em três rodadas
+- ✅ **Corrida no motor de animação:** um `UpdateLayout`/`SetWindowPos` dentro de um passo (o canvas encolhendo quando o recolhimento assenta) fazia o WPF reentrar em `OnRender` pelo `MediaContext.Resize`, e o segundo passo limpava o `Buffer` no meio da enumeração do primeiro — "Collection was modified". Agora um passo por quadro, com guarda de reentrada.
+- ✅ **Silhueta com uma chamada:** `ExtCreateRegion` monta a região de dezenas de faixas de uma vez, em vez de um `CreateRectRgn`+`CombineRgn` por retângulo a cada quadro do morph. O `Grow` também dilata no próprio vetor.
+- ✅ **Menos alocação por quadro:** o pincel do anel de foco é único e congelado (era um `Pen` novo a cada redesenho) e a fase do Pomodoro é comparada como enum, não por `ToString()`.
+- ✅ **`--bench` mede o que faltava:** pico de RAM, alocação por segundo, handles GDI/USER e estado do espectro — além de **três rodadas com a mediana** na linha principal e uma linha por rodada abaixo (uma leitura isolada varia ~10 ms, então valor único não compara versões).
+- ✅ **`--settings --tab N --scroll PX`:** as abas longas passaram da altura da janela e não havia como fotografar a metade de baixo.
+- ✅ **Verificado:** build 0 erros, **181/181** testes, e `docs/PERF.md` registra o perfil de memória (heap gerenciado 9,5 MB contra 118 MB privados) e as duas capturas de `powercfg -energy` que não citam o TzIsland.
