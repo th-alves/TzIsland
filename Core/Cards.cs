@@ -71,9 +71,13 @@ public static class CardCatalog
 
     static string HostOf(Dictionary<string, List<string>> order, string id)
     {
+        // A seção de origem responde primeiro: com o mesmo id em duas listas (arquivo escrito por uma versão
+        // anterior), a resposta não pode depender da ordem em que o dicionário é lido.
+        string owner = IdOwner(id);
+        if (order.TryGetValue(owner, out var own) && own.Contains(id)) return owner;
         foreach (var kv in order)
             if (kv.Value.Contains(id)) return kv.Key;
-        return IdOwner(id);
+        return owner;
     }
 
     /// <summary>Seção de origem do cartão, lida do próprio id ("home.clock" → "home").</summary>
@@ -150,29 +154,11 @@ public static class CardCatalog
 
     /// <summary>
     /// A ordem do Início vive em dois lugares — `HomeWidgets.Order()` (a lista de Módulos) e `CardOrder["home"]`
-    /// (a grade). Este método é o único que escreve a grade a partir da lista, e o faz de um jeito que as duas não
-    /// podem discordar: nativos na ordem da lista, visitantes (cartões trazidos de outras seções) onde o usuário os
-    /// deixou, e um cartão em uma seção só.
-    /// Antes, a reescrita preenchia cada vão nativo com o próximo da lista sem olhar onde o cartão mora: um cartão
-    /// deixado em outra seção era copiado de volta para a grade e passava a estar nas duas listas. Aí `HostOf` —
-    /// a primeira lista que contém o id — respondia conforme a ordem de leitura do dicionário, e a mesma instalação
-    /// mostrava o cartão na grade e fora dela em execuções seguidas, sem ninguém mexer em nada.
+    /// (a grade). Este método é o único que escreve a grade a partir da lista: nativos na ordem da lista, visitantes
+    /// (cartões trazidos de outras seções) onde o usuário os deixou, e nenhum vão para quem mora em outra seção.
     /// </summary>
     public static void ReconcileHome(Dictionary<string, List<string>> order, IReadOnlyList<string> natives)
     {
-        // 1) Um cartão mora numa seção só. O repetido fica na seção de origem (senão, na primeira lista que o tem).
-        foreach (var id in order.Values.SelectMany(v => v).Distinct().ToList())
-        {
-            var lists = order.Where(kv => kv.Value.Contains(id)).Select(kv => kv.Key).ToList();
-            if (lists.Count < 2) continue;
-            string owner = IdOwner(id);
-            string keep = lists.Contains(owner) ? owner : lists[0];
-            foreach (var key in lists)
-                if (key != keep) order[key].RemoveAll(x => x == id);
-        }
-
-        // 2) A grade do Início: os nativos entram na ordem da lista de Módulos. Quem mora em outra seção continua
-        //    lá — o vão dele na grade simplesmente deixa de existir.
         if (!order.TryGetValue("home", out var home)) order["home"] = home = new List<string>();
         var here = new List<string>(natives.Count);
         foreach (var n in natives)

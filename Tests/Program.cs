@@ -776,8 +776,8 @@ static class Program
 
     /// <summary>
     /// A ordem do Início é escrita duas vezes (lista de Módulos e seção "home" da grade). Os casos abaixo são os
-    /// que faziam as duas discordarem na mesma instalação: vão nativo preenchido sem olhar onde o cartão mora e
-    /// cartão repetido em duas seções (a seção dele passava a depender da ordem de leitura do dicionário).
+    /// que faziam as duas discordarem na mesma instalação: grade ausente e vão nativo preenchido sem olhar onde o
+    /// cartão mora — o cartão deixado em outra seção era copiado de volta para a grade.
     /// </summary>
     static void HomeSectionTests()
     {
@@ -804,18 +804,9 @@ static class Program
             Show(order["home"]) == "home.clock,home.sound" && Show(order["system"]) == "home.battery",
             Show(order["home"]) + " | " + Show(order["system"]));
 
-        // Arquivo já estragado: um id em duas seções.
-        order = new() { ["home"] = new() { "home.clock", "home.battery" }, ["system"] = new() { "home.battery", "home.sound" } };
-        TzIsland.CardCatalog.ReconcileHome(order, nat);
-        Check("cartão repetido fica só na seção de origem",
-            Show(order["home"]) == "home.clock,home.battery" && Show(order["system"]) == "home.sound",
-            Show(order["home"]) + " | " + Show(order["system"]));
-
         var again = order.ToDictionary(kv => kv.Key, v => v.Value.ToList());
         TzIsland.CardCatalog.ReconcileHome(again, nat);
-        var all = order.Values.SelectMany(v => v).ToList();
         Check("reconciliar é idempotente", again.All(kv => kv.Value.SequenceEqual(order[kv.Key])));
-        Check("nenhum cartão aparece em duas seções", all.Distinct().Count() == all.Count);
     }
 
     static void PlacementTests()
