@@ -317,7 +317,7 @@ public sealed class SettingsWindow : Window
         v.Foreground = K.Fg; v.MaxLength = 8;
         top.Children.Add(l.Vc()); top.Children.Add(v.At(col: 1).Vc());
         box.Children.Add(top);
-        var s = new PillSlider { Value = max > min ? (get() - min) / (max - min) : 0, Margin = new Thickness(0, 6, 0, 0) };
+        var s = new PillSlider { Value = max > min ? (get() - min) / (max - min) : 0, Margin = new Thickness(0, 6, 0, 0) }.Named(label);
         var apply = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(70) };
         // Kind tipado: arrastar o slider não reconstrói a barra nem assenta as animações da ilha.
         apply.Tick += (_, _) => { apply.Stop(); Settings.Apply(kind); };

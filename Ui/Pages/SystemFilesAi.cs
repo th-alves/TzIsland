@@ -293,7 +293,7 @@ public sealed class SystemPage : PageBase, ICardPage
 
     static UIElement Slider(string icon, string label, uint min, uint max, uint cur, Action<uint> set, double top)
     {
-        var s = new PillSlider { Value = max > min ? (cur - min) / (double)(max - min) : 0, ToolTip = label, Fill = K.White, Height = 14 };
+        var s = new PillSlider { Value = max > min ? (cur - min) / (double)(max - min) : 0, ToolTip = label, Fill = K.White, Height = 14 }.Named(label);
         var num = K.Num(Math.Round(s.Value * 100).ToString(CultureInfo.InvariantCulture), 11.5, K.Label);
         DateTime last = DateTime.MinValue;
         s.Changed += v =>

@@ -23,12 +23,12 @@ public sealed class HomePage : PageBase, ICardPage
     readonly TextBlock _time = K.Num("", 34), _weekday = K.T("", 12.5, K.Label), _date = K.T("", 11, K.Muted);
     // Tocando agora
     readonly TextBlock _title = K.T("Nada tocando", 13.5, K.Fg, true), _artist = K.Cap("", 9.5, K.Label), _cur = K.T("0:00", 10, K.Muted);
-    readonly PillSlider _prog = new() { ReadOnly = true, Fill = K.White, ShowThumb = true, Height = 14 };
+    readonly PillSlider _prog = new PillSlider { ReadOnly = true, Fill = K.White, ShowThumb = true, Height = 14 }.Named("Progresso da música");
     readonly Button _play;
     // Bateria
     readonly TextBlock _batNum = K.Num("", 32), _batSub = K.T("", 11, K.Label);
     // Som
-    readonly PillSlider _vol = new() { Fill = K.White, Height = 14 }, _bri = new() { Fill = K.White, Height = 14 };
+    readonly PillSlider _vol = new PillSlider { Fill = K.White, Height = 14 }.Named("Volume"), _bri = new PillSlider { Fill = K.White, Height = 14 }.Named("Brilho");
     readonly Button _mute;
     readonly Grid _briRow = K.Cols("22", "*");
     // Clima / Agenda
@@ -312,7 +312,7 @@ public sealed class MediaPage : PageBase
     readonly GradientStop _g0 = new(Color.FromRgb(0xD0, 0x8C, 0xFF), 0), _g1 = new(Color.FromRgb(0xA8, 0x55, 0xF7), 1);
     readonly GradientStop _glowStop = new(Color.FromArgb(80, 0xB5, 0x66, 0xFF), 0), _glowEdge = new(Color.FromArgb(0, 0xB5, 0x66, 0xFF), 1);
     Color _accTarget = ((SolidColorBrush)K.Violet).Color;
-    readonly PillSlider _prog = new() { ReadOnly = true, Fill = K.White, ShowThumb = true, Height = 16 };
+    readonly PillSlider _prog = new PillSlider { ReadOnly = true, Fill = K.White, ShowThumb = true, Height = 16 }.Named("Progresso da música");
     readonly EqBars _eq = new(4) { BarWidth = 2.5, Gap = 2, Height = 12 };
     // Letra sincronizada
     readonly LyricsPane _pane = new();

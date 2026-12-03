@@ -25,7 +25,7 @@ sealed class MixerRow : Border
 {
     readonly Border _iconHost = new() { Width = 30, Height = 30, CornerRadius = new CornerRadius(9), Background = K.Track };
     readonly TextBlock _name = K.T("", 12, K.Fg, true), _pct = K.Num("", 11.5, K.Label);
-    readonly PillSlider _vol = new() { Fill = K.White, Height = 14 };
+    readonly PillSlider _vol = new PillSlider { Fill = K.White, Height = 14 }.Named("Volume do aplicativo");
     readonly PeakBar _peak = new() { Margin = new Thickness(0, 3, 0, 0) };
     readonly Button _mute;
     readonly Border _muteIcon = new();
@@ -120,7 +120,7 @@ public sealed class MixerPage : PageBase
     readonly StackPanel _list = new(), _devices = new();
     readonly Dictionary<string, MixerRow> _rows = new();
     readonly TextBlock _count = K.T("", 11.5, K.Dim), _devName = K.T("", 10.5, K.Muted);
-    readonly PillSlider _master = new() { Fill = K.White, Height = 14 };
+    readonly PillSlider _master = new PillSlider { Fill = K.White, Height = 14 }.Named("Volume geral");
     readonly TextBlock _masterNum = K.Num("", 20, K.Fg);
     readonly PeakBar _masterPeak = new() { Height = 4, Margin = new Thickness(0, 6, 0, 0) };
     readonly Button _masterMute;

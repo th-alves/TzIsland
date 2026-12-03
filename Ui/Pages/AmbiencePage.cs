@@ -13,7 +13,7 @@ sealed class AmbTile : Border
     readonly SolidColorBrush _bd = new(BorderOff), _bg = new(BgOff), _circle = new(CircleOff), _iconBrush = new(IconOff), _label = new(IconOff);
     readonly ScaleTransform _sc = new(1, 1);
     readonly IconHost _icon;
-    readonly PillSlider _slider = new() { Fill = K.White, Height = 12, Margin = new Thickness(0, 9, 0, 0) };
+    readonly PillSlider _slider = new PillSlider { Fill = K.White, Height = 12, Margin = new Thickness(0, 9, 0, 0) }.Named("Nível do som");
 
     public readonly string Id;
     public event Action<string>? Clicked;
@@ -75,7 +75,7 @@ public sealed class AmbiencePage : PageBase
     static AmbienceService A => Svc.Ambience;
 
     readonly List<AmbTile> _tiles = new();
-    readonly PillSlider _vol = new() { Fill = K.White, Height = 14 };
+    readonly PillSlider _vol = new PillSlider { Fill = K.White, Height = 14 }.Named("Volume dos sons");
     readonly TextBlock _volNum = K.Num("70", 12, K.Fg), _status = K.T("", 11, K.Label), _fadeInfo = K.T("", 10.5, K.Muted);
     readonly ChipRow _chips = new(new[] { "15m", "30m", "60m" }, 54, 7) { HorizontalAlignment = HorizontalAlignment.Left };
     readonly Button _stop;

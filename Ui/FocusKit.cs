@@ -123,11 +123,11 @@ public static class FK
 
     static Geometry Fz(Geometry g) { g.Freeze(); return g; }
 
-    /// <summary>Interruptor com nome para o leitor de tela — na declaração do campo, sem uma linha solta depois.</summary>
-    public static SwitchToggle Named(this SwitchToggle sw, string name)
+    /// <summary>Elemento desenhado à mão com nome para o leitor de tela — na declaração do campo, sem uma linha solta depois.</summary>
+    public static T Named<T>(this T el, string name) where T : FrameworkElement
     {
-        AutomationProperties.SetName(sw, name);
-        return sw;
+        AutomationProperties.SetName(el, name);
+        return el;
     }
 
     /// <summary>✕ vetorial: o glifo da fonte não fica no centro óptico do alvo redondo (desce/sobe conforme a métrica).</summary>

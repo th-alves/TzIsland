@@ -1,4 +1,6 @@
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Markup;
 using System.Windows.Media.Animation;
 
@@ -401,12 +403,22 @@ public static class SmoothScroll
     }
 }
 
-/// <summary>Pill-shaped slider with gradient fill. Only fires Changed on user drag.</summary>
+/// <summary>Pill-shaped slider with gradient fill. `Changed` dispara em toda mudança: arraste, setas, leitor de tela.</summary>
 public sealed class PillSlider : FrameworkElement
 {
+    /// <summary>Passo das setas; `Jump` é o passo com Shift e o de PageUp/PageDown.</summary>
+    const double Step = 0.02, Jump = 0.10;
+
     double _v;
     bool _drag;
-    public bool ReadOnly { get; set; }
+    bool _ro;
+    /// <summary>Barra só de leitura (o progresso da música) não tem o que o teclado faça nem o que o mouse arraste:
+    /// sai do foco e da tabulação, e o cursor volta a ser a seta.</summary>
+    public bool ReadOnly
+    {
+        get => _ro;
+        set { _ro = value; Focusable = !value; KeyboardNavigation.SetIsTabStop(this, !value); Cursor = value ? Cursors.Arrow : Cursors.Hand; }
+    }
     public event Action<double>? Changed;
     Brush _fill = K.AccentGradient;
     public Brush Fill { get => _fill; set { _fill = value; InvalidateVisual(); } }
@@ -415,7 +427,11 @@ public sealed class PillSlider : FrameworkElement
     /// <summary>Cor do "bolinha" (por padrão branca); a página de Mídia usa a cor da capa.</summary>
     public Brush ThumbBrush { get; set; } = K.White;
 
-    public PillSlider() { Height = 22; Cursor = Cursors.Hand; }
+    public PillSlider()
+    {
+        Height = 22; Cursor = Cursors.Hand;
+        FK.Focusable(this, null);      // foco, tab stop e o anel; o nome chega de `Named(...)`, no ponto de uso
+    }
 
     public double Value
     {
@@ -429,18 +445,61 @@ public sealed class PillSlider : FrameworkElement
         dc.DrawRoundedRectangle(K.Track, null, new Rect(0, y, w, h), 3, 3);
         double fw = Math.Max(h, _v * w);
         dc.DrawRoundedRectangle(Fill, null, new Rect(0, y, fw, h), 3, 3);
-                    if (_showThumb)
-            {
-                double lo = Math.Min(4.5, w / 2), hi = Math.Max(lo, w - 4.5);   // controle estreito: sem máximo negativo
-                dc.DrawEllipse(ThumbBrush, null, new Point(Math.Clamp(_v * w, lo, hi), ActualHeight / 2), 4.5, 4.5);
-            }
+        if (_showThumb)
+        {
+            double lo = Math.Min(4.5, w / 2), hi = Math.Max(lo, w - 4.5);   // controle estreito: sem máximo negativo
+            dc.DrawEllipse(ThumbBrush, null, new Point(Math.Clamp(_v * w, lo, hi), ActualHeight / 2), 4.5, 4.5);
+        }
     }
 
-    void Set(Point p)
+    void Set(Point p) => Apply(p.X / Math.Max(1, ActualWidth));
+
+    /// <summary>Único caminho de mudança: arraste, teclado e leitor de tela passam todos por aqui.</summary>
+    void Apply(double v)
     {
-        _v = Math.Clamp(p.X / Math.Max(1, ActualWidth), 0, 1);
+        _v = Math.Clamp(v, 0, 1);
         InvalidateVisual();
         Changed?.Invoke(_v);
+    }
+
+    /// <summary>Setas andam 2%, com Shift 10% (o mesmo par que o resto do app usa para passos grandes).</summary>
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (ReadOnly) { base.OnKeyDown(e); return; }
+        double step = (Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? Jump : Step;
+        double? to = e.Key switch
+        {
+            Key.Left or Key.Down => _v - step,
+            Key.Right or Key.Up => _v + step,
+            Key.PageDown => _v - Jump,
+            Key.PageUp => _v + Jump,
+            Key.Home => 0,
+            Key.End => 1,
+            _ => null,
+        };
+        if (to is not double v) { base.OnKeyDown(e); return; }
+        e.Handled = true;
+        Apply(v);
+    }
+
+    /// <summary>Sem o par de automação o leitor de tela vê a barra como um retângulo sem valor nem ação.</summary>
+    protected override AutomationPeer OnCreateAutomationPeer() => new PillSliderPeer(this);
+
+    sealed class PillSliderPeer : FrameworkElementAutomationPeer, IRangeValueProvider
+    {
+        public PillSliderPeer(PillSlider owner) : base(owner) { }
+        PillSlider Sl => (PillSlider)Owner;
+        protected override string GetClassNameCore() => nameof(PillSlider);
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Slider;
+        public override object? GetPattern(PatternInterface pattern) =>
+            pattern == PatternInterface.RangeValue ? this : base.GetPattern(pattern);
+        public double Value => Sl.Value;
+        public bool IsReadOnly => Sl.ReadOnly;
+        public double Minimum => 0;
+        public double Maximum => 1;
+        public double SmallChange => Step;
+        public double LargeChange => Jump;
+        public void SetValue(double value) => Sl.Apply(value);
     }
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
