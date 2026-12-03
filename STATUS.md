@@ -110,7 +110,6 @@ Todos os itens abaixo precisam ser testados por você no primeiro `dotnet run`; 
 - ⚠️ Validação: sintaxe de todos os arquivos conferida com Roslyn; **compilação WPF e execução não foram feitas** (sem Windows aqui). Rode `dotnet build` e me mande qualquer erro
 ## Pendente
 - ⏳ Decisão de distribuição: Velopack (atual) vs MSIX — análise em docs/DISTRIBUICAO.md; o MSIX continua necessário para notificações de outros apps
-- ⏳ Reordenar/ocultar ícones da barra inferior por arrastar
 - ⏳ i18n (pt-BR literal inline; extrair para .resx quando inglês entrar no escopo)
 - ⏳ Acessibilidade: nomes e foco já aplicados nos ícones; falta varrer páginas internas
 
@@ -395,3 +394,12 @@ Todos os itens abaixo precisam ser testados por você no primeiro `dotnet run`; 
 - ✅ **Span vindo do cartão:** a prévia usava `id == "nowplaying" ? 2 : 1`; passou a ler `MovableCard.ColSpan` pelo `CardCatalog`.
 - ✅ **Testes:** 13 casos para `Ordering` (ordem salva com id desconhecido/repetido, troca nos limites, "depois do último", índice negativo, ida e volta) e 4 para a reconciliação da grade (arquivo sem grade, visitante na posição, cartão em outra seção que não volta, idempotência) — **198/198**.
 - ⚠️ **Não verificado com mouse real:** soltar no vão, a rolagem perto da borda e o desfazer foram conferidos por build e render, não pelo gesto em si — o harness `--shot` não simula entrada.
+
+## Etapa 47 — Um gesto só: os ícones da barra também arrastam
+
+- ✅ **A lista arrastável saiu das Configurações:** `DragGroup`, o `AllowDrop` no painel (nunca no item), o índice por ponteiro, a rolagem automática e o marcador de destino viraram `Ui/DragList.cs` — usado pelas duas listas de Configurações e pela barra da ilha. O gesto existia duas vezes, com regras diferentes; agora é um só para o app inteiro.
+- ✅ **Ícones da barra reordenáveis:** no modo de edição, arrastar um ícone na barra lateral muda a ordem da barra (`NavOrder`) por drag and drop. O arraste só começa depois de 6 px, então um clique continua trocando de página; ↑/↓ movem o ícone em foco, como nas listas de Configurações.
+- ✅ **Desfazer na barra de edição:** aparece um "Desfazer" depois do primeiro reordenamento de ícone. Nos cartões o gesto pode ser cancelado com Esc porque ainda existe; aqui ele já terminou, e sem o botão um ícone solto no lugar errado só se consertava arrastando de volta.
+- ✅ **Desligados não andam:** o índice do arraste conta só os ícones visíveis; a ordem gravada inclui os módulos desligados, que ficam onde estão até serem religados.
+- ✅ **Pendência encerrada:** "reordenar/ocultar ícones da barra inferior por arrastar" — reordenar agora é arrastando, e ocultar é o interruptor de cada módulo em Configurações > Módulos.
+- ⚠️ **Não verificado com mouse real:** o arraste na barra e o Desfazer foram conferidos por build, pelos 203 testes e pelo render das Configurações, não pelo gesto — o harness `--shot` não simula entrada.

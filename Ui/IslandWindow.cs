@@ -216,6 +216,8 @@ public sealed class IslandWindow : Window
     Point _downPt, _grab, _lastPtr;
     DateTime _lastMove = DateTime.MinValue;
     Dictionary<string, List<string>>? _snap;
+    List<string>? _navBefore;                     // ordem da barra antes do último arraste de ícone (para o Desfazer)
+    Button? _undoNav;
     Shapes.Rectangle? _ghost;
     readonly ScaleTransform _gScale = new(1, 1);
     readonly RotateTransform _gRot = new();
@@ -496,9 +498,22 @@ public sealed class IslandWindow : Window
         _navHost.Children.Add(_navFoot.At(row: 1));
         _exp.Children.Add(_navHost.At(col: 1));
 
+        // A barra usa a mesma lista arrastável de Configurações > Módulos: um gesto só no app inteiro. Os ícones só
+        // são arrastáveis no modo de edição (o cartão arrastado também mora lá), então um clique continua trocando
+        // de página. Sem `refresh`: a barra se remonta no `Settings.Apply` do próprio `Commit`.
+        DragList.Attach(_nav, NavDrag, true, MarkNav, null, before =>
+        {
+            _navBefore = before;
+            if (_undoNav != null) _undoNav.Visibility = Visibility.Visible;
+        });
+
         // Barra do modo de edição (aparece no topo, com mola) e camada transparente onde o cartão arrastado flutua
         var barRow = new StackPanel { Orientation = Orientation.Horizontal };
-        barRow.Children.Add(K.T("Arraste os cartões para reorganizar", 11, K.Dim).Vc());
+        barRow.Children.Add(K.T("Arraste os cartões e os ícones da barra para reorganizar", 11, K.Dim).Vc());
+        _undoNav = K.TextBtn("Desfazer", UndoNav, false, 11);
+        _undoNav.Padding = new Thickness(10, 5, 10, 5); _undoNav.Margin = new Thickness(12, 0, 0, 0);
+        _undoNav.Visibility = Visibility.Collapsed;
+        barRow.Children.Add(_undoNav);
         var done = K.TextBtn("Concluído", () => ExitEdit(), true, 11.5);
         done.Padding = new Thickness(13, 5, 13, 5); done.Margin = new Thickness(14, 0, 0, 0);
         barRow.Children.Add(done);
@@ -1321,6 +1336,19 @@ public sealed class IslandWindow : Window
         // Quem está escrevendo manda: dentro de um campo de texto (notas, tarefas, agenda) as setas, Tab e PageUp
         // movem o cursor e o texto. Antes, este atalho global da barra lateral "engolia" as setas do editor.
         if (TypingInText(e.OriginalSource)) return;
+        // Modo de edição: ↑/↓ no ícone em foco movem o ícone na barra, como nas listas de Configurações. Sem foco na
+        // barra, as setas continuam trocando de página como sempre.
+        if (_edit && (e.Key is Key.Up or Key.Down))
+        {
+            var id = _navBtns.FirstOrDefault(kv => ReferenceEquals(kv.Value, Keyboard.FocusedElement)).Key;
+            if (id != null)
+            {
+                NavMove(id, e.Key == Key.Up ? -1 : +1);    // o `Commit` já remonta a barra
+                if (_navBtns.TryGetValue(id, out var again)) again.Focus();
+                e.Handled = true;
+                return;
+            }
+        }
         if (e.Key is Key.Tab or Key.Down or Key.Up or Key.PageDown or Key.PageUp)
         {
             bool back = e.Key is Key.Up or Key.PageUp || e.Key == Key.Tab && (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
@@ -1354,6 +1382,75 @@ public sealed class IslandWindow : Window
         EnableKeyboard();
         ShowPage(ids[j]);
         if (_navBtns.TryGetValue(ids[j], out var b)) b.Focus();
+    }
+
+    // ================= Ordem dos ícones da barra =================
+
+    /// <summary>Mesmo gesto e mesmas palavras das listas de Configurações: arrastar reordena, o teclado também.</summary>
+    static readonly DragGroup NavDrag = new("TzIsland.Nav", Modules.Order, Modules.Commit, NavMoveTo,
+        NavMove, "acima", "abaixo", "o topo");
+
+    /// <summary>Ids que a barra mostra: só os módulos ligados, na ordem escolhida.</summary>
+    static List<string> NavVisible() => Modules.Order().Where(S.IsOn).ToList();
+
+    /// <summary>
+    /// Destino do arraste na barra. O índice vem dos ícones desenhados (só os ligados), mas a ordem gravada inclui os
+    /// desligados — o ícone entra logo depois do vizinho visível que fica acima dele, e quem está desligado não anda.
+    /// A gravação é a mesma das outras listas (`Modules.Commit`); o que o arraste adia é a chamada em si, não o
+    /// caminho — `DragList` só chama isto depois que o evento de drop terminou.
+    /// </summary>
+    static void NavMoveTo(string id, int at)
+    {
+        var vis = NavVisible();
+        int i = vis.IndexOf(id);
+        if (i < 0) return;
+        if (at > i) at--;                            // o próprio ícone ainda conta na lista durante o arraste
+        vis.RemoveAt(i);
+        int slot = Math.Clamp(at, 0, vis.Count);
+        vis.Insert(slot, id);
+        string? prev = slot > 0 ? vis[slot - 1] : null;
+        var full = Modules.Order().ToList();
+        full.Remove(id);
+        full.Insert(prev == null ? 0 : full.IndexOf(prev) + 1, id);
+        if (full.SequenceEqual(Modules.Order())) return;   // soltar no mesmo lugar não grava nem remonta
+        Modules.Commit(full);
+    }
+
+    /// <summary>Teclado: troca com o vizinho visível, pulando os módulos desligados que não estão na barra.</summary>
+    static void NavMove(string id, int step)
+    {
+        var vis = NavVisible();
+        int i = vis.IndexOf(id), j = i + step;
+        if (i < 0 || j < 0 || j >= vis.Count) return;
+        NavMoveTo(id, step > 0 ? j + 1 : j);
+    }
+
+    /// <summary>Destino do arraste: a pílula do hover, em acento, no ícone vizinho.</summary>
+    static void MarkNav(UIElement el, bool hot)
+    {
+        var btn = el as Button ?? (el as Panel)?.Children.OfType<Button>().FirstOrDefault();
+        if (btn == null) return;
+        if (!hot) { btn.Background = Brushes.Transparent; return; }
+        var c = ((SolidColorBrush)K.Accent).Color;
+        btn.Background = new SolidColorBrush(Color.FromArgb(56, c.R, c.G, c.B));
+    }
+
+    /// <summary>
+    /// Desfaz o último arraste de ícone. Nos cartões o modo de edição cancela com Esc porque o gesto ainda existe;
+    /// aqui ele já terminou, então a volta precisa de um botão.
+    /// </summary>
+    void UndoNav()
+    {
+        if (_navBefore == null) return;
+        Modules.Commit(_navBefore);      // já remonta a barra
+        ClearNavUndo();
+    }
+
+    /// <summary>Sem ordem guardada e sem o botão à vista: o estado de repouso do Desfazer da barra.</summary>
+    void ClearNavUndo()
+    {
+        _navBefore = null;
+        if (_undoNav != null) _undoNav.Visibility = Visibility.Collapsed;
     }
 
     /// <summary>Modo economia: tique mais espaçado, sem espectro/HUD (as animações continuam normais).</summary>
@@ -1546,13 +1643,15 @@ public sealed class IslandWindow : Window
             if (b.Content is FrameworkElement ce) { ce.RenderTransformOrigin = new Point(0.5, 0.5); ce.RenderTransform = sc; }
             _navBrush[id] = ink; _navScale[id] = sc;
             _navBtns[id] = b;
+            FrameworkElement shown = b;
             if (id == "inbox")
             {
                 (_badgeBox.Parent as Panel)?.Children.Remove(_badgeBox);
                 var host = new Grid(); host.Children.Add(b); host.Children.Add(_badgeBox);
-                _nav.Children.Add(host);
+                shown = host;
             }
-            else _nav.Children.Add(b);
+            _nav.Children.Add(shown);
+            if (_edit) DragList.DragSource(shown, NavDrag, id);   // o ícone muda de lugar no modo de edição
         }
         _navFoot.Children.Clear();
         _navFoot.Children.Add(new Border { Width = 16, Height = 1, Background = new SolidColorBrush(Color.FromArgb(34, 255, 255, 255)), Margin = new Thickness(0, 5, 0, 5) });
@@ -1905,6 +2004,8 @@ public sealed class IslandWindow : Window
         if (_edit || _st != St.Expanded) return;
         _edit = true; _activity = DateTime.Now; _collapseT.Stop();
         CardCatalog.SetEditing(true);
+        ClearNavUndo();
+        BuildNav();                                   // liga o arraste dos ícones da barra
         _editBar.Visibility = Visibility.Visible;
         if (S.Animations) Motion.Reveal(_editBar, 0, -14, 0.88);
         else MotionEngine.Jump(_editBar, UIElement.OpacityProperty, 1);
@@ -1916,6 +2017,8 @@ public sealed class IslandWindow : Window
         if (_held != null) EndDrag(true);
         _edit = false;
         CardCatalog.SetEditing(false);
+        ClearNavUndo();
+        BuildNav();                                   // desliga o arraste dos ícones
         Settings.Save();
         if (S.Animations)
             MotionEngine.To(_editBar, UIElement.OpacityProperty, 0, Tz.Springs.Exit, 0,

@@ -827,7 +827,7 @@ public sealed class SettingsWindow : Window
             foreach (var id in order) tiles.Children.Add(ModuleTile(id, FillModules));
         }
         FillModules();
-        DragList(ModuleDrag, tiles, FillModules,
+        DragList.Attach(tiles, ModuleDrag, false, DragList.Tint, FillModules,
             before => undoModules.Show("Ordem da barra alterada.", () => { ModuleDrag.Commit(before); FillModules(); }));
         Btn(p, "Restaurar ordem padrão da barra", () => { S.NavOrder = Modules.All.Select(m => m.Id).ToList(); Settings.Apply(SettingsChange.Modules); Close(); ShowSingle(); });
 
@@ -863,7 +863,7 @@ public sealed class SettingsWindow : Window
             foreach (var id in order) homeTiles.Children.Add(HomeTile(id, FillHome));
         }
         FillHome();
-        DragList(HomeDrag, homeTiles, FillHome,
+        DragList.Attach(homeTiles, HomeDrag, false, DragList.Tint, FillHome,
             before => undoHome.Show("Ordem do Início alterada.", () => { HomeDrag.Commit(before); FillHome(); }));
         Btn(p, "Restaurar cartões padrão do Início e de todas as seções", () => { S.HomeOrder = HomeWidgets.All.Select(w => w.Id).ToList(); S.HomeHidden.Clear(); S.CardOrder.Clear(); CardCatalog.SyncHomeNatives(); Settings.Apply(SettingsChange.Modules); Close(); ShowSingle(); });
         return p;
@@ -881,13 +881,6 @@ public sealed class SettingsWindow : Window
             Padding = new Thickness(12, 9, 8, 6), Margin = new Thickness(0, 6, 0, 12), Child = box
         };
     }
-
-    /// <summary>
-    /// O que muda entre as duas listas arrastáveis: formato do arraste (para uma não aceitar o cartão da outra), ordem
-    /// atual, os dois movimentos e as palavras do menu.
-    /// </summary>
-    sealed record DragGroup(string Format, Func<IEnumerable<string>> Order, Action<IEnumerable<string>> Commit,
-        Action<string, int> MoveTo, Action<string, int> Move, string Up, string Down, string First);
 
     static readonly DragGroup ModuleDrag = new("TzIsland.Module", Modules.Order, Modules.Commit, Modules.MoveTo, Modules.Move,
         "cima", "baixo", "o topo");
@@ -1013,29 +1006,13 @@ public sealed class SettingsWindow : Window
         Paint();
         sw.Toggled += v => { onToggle(v); Paint(); };
 
-        // Arrastar começa na alça ou no cartão; o interruptor continua sendo só interruptor.
-        Point down = default; bool armed = false;
-        tile.PreviewMouseLeftButtonDown += (_, e) =>
-        {
-            armed = !Inside<SwitchToggle>(e.OriginalSource);
-            if (armed) down = e.GetPosition(tile);
-        };
-        // Soltar sem arrastar desarma: senão um clique antigo voltaria a valer quando o mouse passasse por cima
-        // deste cartão com o botão pressionado (arrastando outro cartão).
-        tile.PreviewMouseLeftButtonUp += (_, _) => armed = false;
-        tile.PreviewMouseMove += (_, e) =>
-        {
-            // O interruptor não arrasta; e um botão já solto (e.LeftButton) também desarma o gesto.
-            if (!armed || e.LeftButton != MouseButtonState.Pressed) return;
-            var d = e.GetPosition(tile) - down;
-            if (Math.Abs(d.X) < 6 && Math.Abs(d.Y) < 6) return;
-            armed = false;
-            DragDrop.DoDragDrop(tile, new DataObject(group.Format, id), DragDropEffects.Move);
-        };
+        // O mesmo gesto da barra da ilha: arrastar começa na alça ou no cartão; o interruptor continua sendo só
+        // interruptor (é o que o predicado exclui).
+        DragList.DragSource(tile, group, id, src => Inside<SwitchToggle>(src));
         // Alternativa sem arrastar: menu de contexto, setas do teclado com o cartão em foco e nome para o leitor de tela.
         tile.Focusable = true;
         System.Windows.Automation.AutomationProperties.SetName(tile, title);
-        tile.IsKeyboardFocusedChanged += (_, _) => TintBorder(tile, tile.IsKeyboardFocused);
+        tile.IsKeyboardFocusedChanged += (_, _) => DragList.Tint(tile, tile.IsKeyboardFocused);
         tile.KeyDown += (_, e) =>
         {
             int step = e.Key is System.Windows.Input.Key.Up or System.Windows.Input.Key.Left ? -1
@@ -1054,107 +1031,6 @@ public sealed class SettingsWindow : Window
         tile.ContextMenu = menu;
         if (hint != null) tile.ToolTip = hint;
         return tile;
-    }
-
-    /// <summary>
-    /// Liga a lista inteira ao arraste: o cartão pode ser solto em qualquer ponto do painel — sobre outro cartão
-    /// (metade esquerda = antes, direita = depois), no vão entre dois ou no espaço vazio do fim. Antes só o cartão
-    /// era alvo, então soltar no espaço entre cartões devolvia o cursor de proibido justamente no gesto mais natural.
-    /// </summary>
-    static void DragList(DragGroup group, WrapPanel panel, Action refresh, Action<List<string>> onMoved)
-    {
-        panel.AllowDrop = true;
-        panel.Background = Brushes.Transparent;      // sem pincel o vão entre dois cartões não recebe o arraste
-        panel.MinHeight = 44;                        // faixa livre abaixo da última linha: também é destino válido
-        Border? hot = null;
-        var sv = Ancestor<ScrollViewer>(panel);
-        Point ptr = default;                          // última posição do ponteiro, medida na rolagem da aba
-        long beat = 0;
-        var scroll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
-
-        void ClearHot() { if (hot != null) { TintBorder(hot, false); hot = null; } }
-
-        // Índice de inserção: o cartão sob o ponteiro manda; fora de todos (vão, espaço vazio, abaixo da última
-        // linha) vale o cartão mais próximo, pela borda mais perto do ponteiro.
-        int InsertAt(Point p)
-        {
-            int at = 0, best = -1;
-            double bestDist = double.MaxValue;
-            for (int i = 0; i < panel.Children.Count; i++)
-            {
-                if (panel.Children[i] is not Border b) continue;
-                var r = b.TransformToAncestor(panel).TransformBounds(new Rect(b.RenderSize));
-                if (r.Contains(p)) return i + (p.X > r.Left + r.Width / 2 ? 1 : 0);
-                double dx = Math.Max(Math.Max(r.Left - p.X, 0), p.X - r.Right);
-                double dy = Math.Max(Math.Max(r.Top - p.Y, 0), p.Y - r.Bottom);
-                double d = dx * dx + dy * dy;
-                if (d >= bestDist) continue;
-                bestDist = d; best = i;
-                at = p.Y > r.Bottom ? i + 1 : p.Y < r.Top ? i : p.X > r.Left + r.Width / 2 ? i + 1 : i;
-            }
-            return best < 0 ? 0 : at;
-        }
-
-        // A seção do Início fica abaixo da dobra: sem rolagem automática não dá para levar um cartão de cima para
-        // baixo num gesto só. O tique para sozinho quando o arraste para de mandar posições (drop fora, Esc).
-        scroll.Tick += (_, _) =>
-        {
-            if (sv == null || Environment.TickCount64 - beat > 400) { scroll.Stop(); return; }
-            const double edge = 46, step = 16;
-            double dy = ptr.Y < edge ? -step : ptr.Y > sv.ActualHeight - edge ? step : 0;
-            if (Math.Abs(dy) < 0.1) return;
-            double to = Math.Clamp(sv.VerticalOffset + dy, 0, sv.ScrollableHeight);
-            if (Math.Abs(to - sv.VerticalOffset) < 0.5) return;
-            sv.ScrollToVerticalOffset(to);
-        };
-
-        panel.DragOver += (_, e) =>
-        {
-            if (!e.Data.GetDataPresent(group.Format)) return;      // outro arraste (arquivo, texto) segue o caminho normal
-            e.Effects = DragDropEffects.Move;                      // nunca "bloqueado" dentro da própria lista
-            e.Handled = true;
-            beat = Environment.TickCount64;
-            if (sv != null) ptr = e.GetPosition(sv);
-            if (!scroll.IsEnabled) scroll.Start();
-            int at = InsertAt(e.GetPosition(panel));
-            var want = panel.Children.Count == 0 ? null : panel.Children[Math.Min(at, panel.Children.Count - 1)] as Border;
-            if (ReferenceEquals(want, hot)) return;
-            ClearHot();
-            hot = want;
-            if (hot != null) TintBorder(hot, true);
-        };
-        panel.DragLeave += (_, _) => { ClearHot(); scroll.Stop(); };
-        panel.Drop += (_, e) =>
-        {
-            ClearHot();
-            scroll.Stop();
-            if (e.Data.GetData(group.Format) is not string src) return;
-            e.Handled = true;
-            var before = group.Order().ToList();
-            group.MoveTo(src, InsertAt(e.GetPosition(panel)));
-            // Remontar só depois que o arraste terminar: o cartão de origem ainda está no evento de drop.
-            panel.Dispatcher.InvokeAsync(() =>
-            {
-                refresh();
-                if (!group.Order().SequenceEqual(before)) onMoved(before);
-            });
-        };
-    }
-
-    /// <summary>Borda acesa como destino do arraste (e como foco do teclado).</summary>
-    static void TintBorder(Border b, bool hot)
-    {
-        b.BorderBrush = hot ? K.Accent : K.Stroke;
-        b.BorderThickness = new Thickness(hot ? 1.5 : 1);
-    }
-
-    /// <summary>Primeiro ancestral do tipo pedido (a rolagem da aba, por exemplo).</summary>
-    static T? Ancestor<T>(DependencyObject? d)
-        where T : DependencyObject
-    {
-        for (var p = d; p != null; p = p is Visual ? VisualTreeHelper.GetParent(p) : LogicalTreeHelper.GetParent(p))
-            if (p is T t) return t;
-        return null;
     }
 
     /// <summary>

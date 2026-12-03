@@ -122,15 +122,19 @@ Configurações → Diagnóstico.
 
 ## Configurações > Módulos (listas arrastáveis)
 
-Duas listas com o mesmo gesto: os módulos da barra da ilha e os cartões da página Início. O que as diferencia
-está num lugar só, o `DragGroup` (formato do arraste, ordem atual, gravação e palavras do menu); o resto é
-compartilhado.
+Duas listas em Configurações com o mesmo gesto — os módulos da barra da ilha e os cartões da página Início — e, desde
+a Etapa 47, também os próprios ícones da barra, dentro da ilha. O que as diferencia está num lugar só, o `DragGroup`
+(formato do arraste, ordem atual, gravação e palavras do menu); o resto vive em `Ui/DragList.cs`.
 
 - `DragCard` desenha o cartão (alça, ícone, nome, interruptor), o menu do botão direito e as setas do teclado.
-- `DragList` liga o **painel inteiro** ao arraste: aceita o cartão no vão entre dois e no espaço livre, calcula o
-  índice de inserção pela posição do ponteiro, acende o cartão vizinho como destino e rola a aba perto das bordas.
-  O `AllowDrop` mora aqui, não no cartão — sem ele o WPF entrega o arraste ao painel de trás (que só aceita
-  arquivos) e o cursor vira o sinal de bloqueio.
+- `DragList.Attach` liga o **painel inteiro** ao arraste: aceita o item no vão entre dois e no espaço livre, calcula o
+  índice de inserção pela posição do ponteiro (metade de cima/baixo em lista vertical, esquerda/direita nos cartões),
+  acende o vizinho como destino e rola a lista perto das bordas. O `AllowDrop` mora aqui, não no item — sem ele o WPF
+  entrega o arraste ao painel de trás (que só aceita arquivos) e o cursor vira o sinal de bloqueio.
+- `DragList.DragSource` é o que faltava para um item que também é botão: o arraste só começa depois de 6 px, então
+  clicar continua clicando. Na barra da ilha vale no modo de edição (`Ctrl+Alt+Espaço`), com ↑/↓ movendo o ícone em
+  foco e um "Desfazer" na barra de edição; o índice do arraste conta só os ícones visíveis, e os módulos desligados
+  não andam.
 - A matemática do índice existe uma vez em `Core/Ordering` (`Resolve`/`Swap`/`MoveTo`); `Modules` e `HomeWidgets`
   são cascas finas sobre ela. Os casos estão em `Tests/Program.cs`, seção "ordem das listas arrastáveis".
 - A ordem do Início tem duas representações — `HomeOrder` (a lista de Módulos) e `CardOrder["home"]` (a grade).
