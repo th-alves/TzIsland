@@ -36,26 +36,50 @@ public sealed class WeatherService
     {
         var s = Settings.Current;
         _lat = s.Latitude; _lon = s.Longitude;
+        var url = string.Format(CultureInfo.InvariantCulture,
+            "https://api.open-meteo.com/v1/forecast?latitude={0}&longitude={1}&current=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=4&timezone=auto",
+            s.Latitude, s.Longitude);
         try
         {
-            var url = string.Format(CultureInfo.InvariantCulture,
-                "https://api.open-meteo.com/v1/forecast?latitude={0}&longitude={1}&current=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=4&timezone=auto",
-                s.Latitude, s.Longitude);
-            using var doc = JsonDocument.Parse(await Http.GetStringAsync(url));
-            var root = doc.RootElement;
-            var cur = root.GetProperty("current");
-            Temp = cur.GetProperty("temperature_2m").GetDouble();
-            Code = cur.GetProperty("weather_code").GetInt32();
-            var d = root.GetProperty("daily");
-            var times = d.GetProperty("time").EnumerateArray().Select(x => DateTime.Parse(x.GetString()!, CultureInfo.InvariantCulture)).ToList();
-            var codes = d.GetProperty("weather_code").EnumerateArray().Select(x => x.GetInt32()).ToList();
-            var max = d.GetProperty("temperature_2m_max").EnumerateArray().Select(x => x.GetDouble()).ToList();
-            var min = d.GetProperty("temperature_2m_min").EnumerateArray().Select(x => x.GetDouble()).ToList();
-            Days = times.Select((t, i) => new Day(t, codes[i], max[i], min[i])).ToList();
+            // Uma segunda tentativa cobre o blip de rede — DNS trocando, Wi-Fi religando ao acordar. Sem ela o
+            // cartão ficava em "—" até o tique seguinte, vinte minutos depois.
+            try { await LoadAsync(url); }
+            catch (Exception e) when (Transient(e))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(4));   // tempo de a rede voltar
+                await LoadAsync(url);                        // se falhar de novo, sobe para o catch abaixo
+            }
             Ok = true;
+        }
+        catch (Exception e) when (Transient(e))
+        {
+            // Continuar sem rede é um estado normal do computador, não um defeito do app: o cartão mostra "—" e o
+            // próximo tique tenta de novo. Registrar isso no diagnóstico fazia um blip de DNS contar como erro e,
+            // na terceira vez da mesma assinatura, acender o aviso de erro recorrente na ilha.
+            Ok = false;
         }
         catch (Exception e) { Log.Write(e); Ok = false; }
         Changed?.Invoke();
+    }
+
+    /// <summary>Falha que passa sozinha: não houve resposta do servidor (DNS, conexão, TLS) ou o tempo estourou.
+    /// Um 400/429/5xx teve resposta — não é blip, é defeito que precisa aparecer no diagnóstico.</summary>
+    public static bool Transient(Exception e) =>
+        e is HttpRequestException h ? h.StatusCode is null : e is TaskCanceledException;
+
+    async Task LoadAsync(string url)
+    {
+        using var doc = JsonDocument.Parse(await Http.GetStringAsync(url));
+        var root = doc.RootElement;
+        var cur = root.GetProperty("current");
+        Temp = cur.GetProperty("temperature_2m").GetDouble();
+        Code = cur.GetProperty("weather_code").GetInt32();
+        var d = root.GetProperty("daily");
+        var times = d.GetProperty("time").EnumerateArray().Select(x => DateTime.Parse(x.GetString()!, CultureInfo.InvariantCulture)).ToList();
+        var codes = d.GetProperty("weather_code").EnumerateArray().Select(x => x.GetInt32()).ToList();
+        var max = d.GetProperty("temperature_2m_max").EnumerateArray().Select(x => x.GetDouble()).ToList();
+        var min = d.GetProperty("temperature_2m_min").EnumerateArray().Select(x => x.GetDouble()).ToList();
+        Days = times.Select((t, i) => new Day(t, codes[i], max[i], min[i])).ToList();
     }
 
     public static async Task<(string Name, double Lat, double Lon)?> GeocodeAsync(string q)

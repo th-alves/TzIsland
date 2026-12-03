@@ -1,5 +1,6 @@
 using System.IO;
 using System.IO.Compression;
+using System.Net.Http;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -52,6 +53,7 @@ static class Program
         IslandHealthTests();
         OrderingTests();
         HomeSectionTests();
+        WeatherTests();
         Console.WriteLine($"\n{_pass} passaram, {_fail} falharam");
         return _fail == 0 ? 0 : 1;
     }
@@ -807,6 +809,26 @@ static class Program
         var again = order.ToDictionary(kv => kv.Key, v => v.Value.ToList());
         TzIsland.CardCatalog.ReconcileHome(again, nat);
         Check("reconciliar é idempotente", again.All(kv => kv.Value.SequenceEqual(order[kv.Key])));
+    }
+
+    /// <summary>
+    /// O corte entre blip de rede e defeito real (`WeatherService.Transient`): só é blip quando o servidor não
+    /// respondeu. Um 400/429 teve resposta e precisa continuar chegando ao diagnóstico, senão uma coordenada
+    /// inválida no `settings.json` sumia para sempre — o cartão em "—", sem nenhum rastro.
+    /// </summary>
+    static void WeatherTests()
+    {
+        Console.WriteLine("clima: blip de rede x defeito");
+        Check("sem resposta (DNS, conexão) é blip",
+            TzIsland.WeatherService.Transient(new HttpRequestException("Este host não é conhecido")));
+        Check("tempo estourado é blip",
+            TzIsland.WeatherService.Transient(new TaskCanceledException("estourou o tempo")));
+        Check("400 tem resposta: não é blip",
+            !TzIsland.WeatherService.Transient(new HttpRequestException("requisição inválida", null, System.Net.HttpStatusCode.BadRequest)));
+        Check("429 tem resposta: não é blip",
+            !TzIsland.WeatherService.Transient(new HttpRequestException("limite de uso", null, System.Net.HttpStatusCode.TooManyRequests)));
+        Check("defeito de leitura não é blip",
+            !TzIsland.WeatherService.Transient(new JsonException("campo faltando")));
     }
 
     static void PlacementTests()
