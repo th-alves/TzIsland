@@ -277,6 +277,7 @@ sealed class ShortcutsView : PageBase
                 Tag = new CornerRadius(10),
                 Padding = new Thickness(8, 0, 8, 0)
             };
+            FK.Accessible(b, s.Name);
             b.Click += (_, _) => Run(s);
             var menu = new ContextMenu();
             var del = new MenuItem { Header = "Remover atalho" };

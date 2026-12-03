@@ -43,7 +43,7 @@ public sealed class FocusPage : PageBase, IFrameSink
     readonly ColumnDefinition _cancelCol = new() { Width = new GridLength(0) };
 
     // ---- Água
-    readonly SwitchToggle _sw = new();
+    readonly SwitchToggle _sw = new SwitchToggle().Named("Lembretes de beber água");
     readonly TextBlock _wCount = K.Num("0 de 8", 12.5), _wLabel = K.T("copos hoje", 12, K.Label), _wHint = K.T("", 10.5, K.Muted);
     readonly System.Windows.Controls.Primitives.UniformGrid _dropsHost = new() { Rows = 1, Margin = new Thickness(0, 4, 0, 0) };
     readonly List<DropGlyph> _drops = new();

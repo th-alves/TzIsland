@@ -125,6 +125,7 @@ public sealed class AmbiencePage : PageBase
         var sp = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
         sp.Children.Add(new Border { Width = 9, Height = 9, CornerRadius = new CornerRadius(2.5), Background = K.Red, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) }); sp.Children.Add(_stopText.Vc());
         _stop.Content = sp;
+        FK.Accessible(_stop, "Parar todos os sons");
         _stop.Click += (_, _) => A.StopAll();
         mix.Children.Add(_stop);
 

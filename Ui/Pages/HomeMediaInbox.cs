@@ -393,6 +393,14 @@ public sealed class MediaPage : PageBase
         g.Children.Add(s.At(col: 1));
         inner.Children.Add(g);
         _lyricsBtn.Child = Ico.Make("lyrics", 15, K.White, 1.9);
+        // Botão desenhado como Border: nome, foco e teclado não vêm de graça.
+        FK.Focusable(_lyricsBtn, "Letra da música");
+        _lyricsBtn.KeyDown += (_, e) =>
+        {
+            if (e.Key is not (System.Windows.Input.Key.Space or System.Windows.Input.Key.Enter)) return;
+            e.Handled = true;
+            SetLyrics(!_lyricsOn, true);
+        };
         _lyricsBtn.MouseLeftButtonDown += (_, e) => { e.Handled = true; SetLyrics(!_lyricsOn, true); };
         inner.Children.Add(_lyricsBtn);
         _lt.Tick += (_, _) => SyncLyrics();

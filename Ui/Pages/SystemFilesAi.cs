@@ -20,11 +20,11 @@ public sealed class SystemPage : PageBase, ICardPage
     // Wi-Fi
     readonly Border _wifiIcon = new() { Width = 20, Height = 20 };
     readonly TextBlock _wifiSub = K.T("", 10.5, K.Muted);
-    readonly SwitchToggle _wifiSw = new();
+    readonly SwitchToggle _wifiSw = new SwitchToggle().Named("Wi-Fi");
     // Bluetooth
     readonly Border _btIcon = new() { Width = 20, Height = 20 };
     readonly TextBlock _btSub = K.T("", 10.5, K.Muted);
-    readonly SwitchToggle _btSw = new();
+    readonly SwitchToggle _btSw = new SwitchToggle().Named("Bluetooth");
     // Microfone
     readonly Border _micIcon = new() { Width = 20, Height = 20 };
     readonly TextBlock _micSub = K.T("", 10.5, K.Muted), _micState = K.T("", 11, K.Label, true);
@@ -404,6 +404,7 @@ public sealed class FilesPage : PageBase
 
         var btn = new Button { Content = s, Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(4), Background = K.Clear, Tag = new CornerRadius(12), ToolTip = f.Path };
         btn.Style = K.Ghost;
+        FK.Accessible(btn, f.Name);
         btn.Click += (_, _) => { try { Process.Start(new ProcessStartInfo(f.Path) { UseShellExecute = true }); } catch { } };
         Point? down = null;
         btn.PreviewMouseLeftButtonDown += (_, e) => down = e.GetPosition(btn);

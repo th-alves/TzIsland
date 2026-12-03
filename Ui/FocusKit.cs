@@ -1,3 +1,6 @@
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Media.Animation;
 
 namespace TzIsland;
@@ -57,11 +60,28 @@ public static class FK
     /// <summary>Entrada em cascata (mantida por compatibilidade): usa o motor de molas.</summary>
     public static void Enter(Border card, int delayMs) => Motion.Reveal(card, delayMs / 1000.0);
 
+    /// <summary>
+    /// Deixa qualquer elemento desenhado à mão alcançável pelo teclado e legível por leitor de tela: nome, foco, tab
+    /// stop e anel de foco. WPF não dá nenhum dos quatro a o que é montado com `Border`/`StackPanel` ou desenhado no
+    /// `OnRender`; os botões só precisam do `Focusable` porque os estilos deles o desligam no template.
+    /// </summary>
+    public static void Focusable(FrameworkElement el, string? name)
+    {
+        if (!string.IsNullOrWhiteSpace(name)) AutomationProperties.SetName(el, name);
+        el.Focusable = true;
+        KeyboardNavigation.SetIsTabStop(el, true);
+        el.FocusVisualStyle = K.Ring;
+    }
+
+    /// <summary>Atalho de leitura para os botões, que são o caso mais comum.</summary>
+    public static void Accessible(Button b, string name) => Focusable(b, name);
+
     /// <summary>Botão-pílula cheio (branco por padrão), com glifo opcional.</summary>
     public static Button PillButton(string text, string? glyph, Action click, double h = 38, double radius = 19)
     {
         var b = new Button { Style = K.Fill, Height = h, Background = K.White, Tag = new CornerRadius(radius), Padding = new Thickness(14, 0, 14, 0) };
         SetPillContent(b, text, glyph);
+        Accessible(b, text);
         Interaction.Press(b);
         b.Click += (_, _) => click();
         return b;
@@ -81,6 +101,7 @@ public static class FK
     {
         var b = new Button { Style = K.Fill, Height = h, Background = K.Track, Tag = new CornerRadius(radius), Padding = new Thickness(14, 0, 14, 0) };
         SetPillContent(b, text, glyph, K.Fg);
+        Accessible(b, text);
         Interaction.Press(b);
         b.Click += (_, _) => click();
         return b;
@@ -92,6 +113,7 @@ public static class FK
     public static Button RoundButton(UIElement content, string tip, Action click, double size, Brush bg)
     {
         var b = new Button { Style = K.Fill, Width = size, Height = size, Background = bg, Tag = new CornerRadius(size / 2), ToolTip = tip, Content = content };
+        Accessible(b, tip);
         Interaction.Press(b);
         b.Click += (_, _) => click();
         return b;
@@ -100,6 +122,13 @@ public static class FK
     static readonly Geometry CrossGeo = Fz(Geometry.Parse("M 0,0 L 10,10 M 10,0 L 0,10"));
 
     static Geometry Fz(Geometry g) { g.Freeze(); return g; }
+
+    /// <summary>Interruptor com nome para o leitor de tela — na declaração do campo, sem uma linha solta depois.</summary>
+    public static SwitchToggle Named(this SwitchToggle sw, string name)
+    {
+        AutomationProperties.SetName(sw, name);
+        return sw;
+    }
 
     /// <summary>✕ vetorial: o glifo da fonte não fica no centro óptico do alvo redondo (desce/sobe conforme a métrica).</summary>
     public static UIElement Cross(double size, double stroke, Brush fg)
@@ -289,9 +318,15 @@ public sealed class SwitchToggle : FrameworkElement
     public SwitchToggle()
     {
         Width = 46; Height = 26; Cursor = Cursors.Hand;
+        // Sem isto o interruptor só existia para o mouse: não recebia foco, não aparecia para o leitor de tela e
+        // Espaço/Enter não faziam nada (o Tab passava direto por ele). O nome chega depois, via `Named`.
+        FK.Focusable(this, null);
         _loop = new MotionLoop(InvalidateVisual);
         _loop.Add(_x); _loop.Add(_stretch);
     }
+
+    /// <summary>Vira o interruptor. Clique, teclado e leitor de tela passam todos por aqui.</summary>
+    public void Toggle() { _on = !_on; Animate(); Toggled?.Invoke(_on); }
 
     public bool IsOn
     {
@@ -311,7 +346,31 @@ public sealed class SwitchToggle : FrameworkElement
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
         e.Handled = true;
-        _on = !_on; Animate(); Toggled?.Invoke(_on);
+        Toggle();
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.Key is Key.Space or Key.Enter) { e.Handled = true; Toggle(); return; }
+        base.OnKeyDown(e);
+    }
+
+    /// <summary>Sem um par de automação o elemento fica invisível para o leitor de tela — e o nome dado ao
+    /// interruptor não chegaria a lugar nenhum.</summary>
+    protected override AutomationPeer OnCreateAutomationPeer() => new SwitchPeer(this);
+
+    sealed class SwitchPeer : FrameworkElementAutomationPeer, IToggleProvider
+    {
+        public SwitchPeer(SwitchToggle owner) : base(owner) { }
+        SwitchToggle Sw => (SwitchToggle)Owner;
+        protected override string GetClassNameCore() => nameof(SwitchToggle);
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Button;
+        protected override string GetNameCore() =>
+            AutomationProperties.GetName(Sw) is { Length: > 0 } n ? n : base.GetNameCore();
+        public override object? GetPattern(PatternInterface pattern) =>
+            pattern == PatternInterface.Toggle ? this : base.GetPattern(pattern);
+        public ToggleState ToggleState => Sw.IsOn ? ToggleState.On : ToggleState.Off;
+        public void Toggle() => Sw.Toggle();
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -376,6 +435,14 @@ public sealed class ChipRow : Grid
                 Width = chipWidth, Height = 28, Background = Brushes.Transparent, Cursor = Cursors.Hand, Child = tb,
                 Margin = new Thickness(i == 0 ? 0 : gap, 0, 0, 0)
             };
+            // Opção de escolha: nome para o leitor de tela, foco visível e Enter/Espaço como num botão de verdade.
+            FK.Focusable(hit, labs[i]);
+            hit.KeyDown += (_, e) =>
+            {
+                if (e.Key is not (Key.Space or Key.Enter)) return;
+                e.Handled = true;
+                Select(idx, true); Picked?.Invoke(idx);
+            };
             hit.MouseLeftButtonDown += (_, e) => { e.Handled = true; Select(idx, true); Picked?.Invoke(idx); };
             _chips.Add((hit, fg));
             textRow.Children.Add(hit);
@@ -393,6 +460,9 @@ public sealed class ChipRow : Grid
         if (idx == _sel && animate) return;
         bool first = _sel < 0;
         _sel = idx;
+        // Qual opção está escolhida não sai do rótulo: sem isto o leitor de tela lê as opções iguais.
+        for (int i = 0; i < _chips.Count; i++)
+            AutomationProperties.SetItemStatus(_chips[i].hit, i == _sel ? "selecionado" : "");
         if (idx < 0) { if (animate) _o.To(0, 0, 300, 28); else _o.Snap(0); }
         else
         {

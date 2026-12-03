@@ -160,3 +160,12 @@ Conferência visual da aba (o harness não simula mouse, então o arraste em si 
 
 Velopack (atual) vs MSIX (necessário para ler notificações do Windows de outros apps): a análise e a
 recomendação estão em **docs/DISTRIBUICAO.md**.
+
+## Acessibilidade dos controles desenhados à mão
+
+WPF não dá nome acessível, foco nem teclado de graça para o que é desenhado no `OnRender` ou montado com `Border`/`StackPanel`:
+
+- Qualquer elemento desenhado à mão (botão com conteúdo composto, `Border` clicável, interruptor, opção de escolha): `FK.Focusable(elemento, nome)` — nome para o leitor de tela, `Focusable`, tab stop e o anel `K.Ring`. Para botões existe o atalho `FK.Accessible(botão, nome)`, que é a mesma chamada.
+- Interruptor: `new SwitchToggle().Named("rótulo")`. Ele já traz foco, Espaço/Enter e o `TogglePattern`; o clique também passa pelo mesmo `Toggle()`.
+- Opção de escolha (`ChipRow`): nome, foco e Enter/Espaço já ligados por opção.
+- Qualquer elemento novo que responda ao mouse precisa dos três: `AutomationProperties.SetName`, `Focusable` + `KeyboardNavigation.SetIsTabStop`, e `FocusVisualStyle = K.Ring`; se o controle tiver estado, um `AutomationPeer` (sem ele o elemento nem existe para o leitor de tela).

@@ -111,7 +111,6 @@ Todos os itens abaixo precisam ser testados por você no primeiro `dotnet run`; 
 ## Pendente
 - ⏳ Decisão de distribuição: Velopack (atual) vs MSIX — análise em docs/DISTRIBUICAO.md; o MSIX continua necessário para notificações de outros apps
 - ⏳ i18n (pt-BR literal inline; extrair para .resx quando inglês entrar no escopo)
-- ⏳ Acessibilidade: nomes e foco já aplicados nos ícones; falta varrer páginas internas
 
 ## Etapa 14 — Correções e organização (v2.4.1 / v2.4.2)
 - ✅ **Temporizador com segundos:** role o mouse sobre os minutos ou sobre os segundos para ajustar (Shift = de 5 em 5). A dica fica abaixo dos números
@@ -403,3 +402,14 @@ Todos os itens abaixo precisam ser testados por você no primeiro `dotnet run`; 
 - ✅ **Desligados não andam:** o índice do arraste conta só os ícones visíveis; a ordem gravada inclui os módulos desligados, que ficam onde estão até serem religados.
 - ✅ **Pendência encerrada:** "reordenar/ocultar ícones da barra inferior por arrastar" — reordenar agora é arrastando, e ocultar é o interruptor de cada módulo em Configurações > Módulos.
 - ⚠️ **Não verificado com mouse real:** o arraste na barra e o Desfazer foram conferidos por build, pelos 203 testes e pelo render das Configurações, não pelo gesto — o harness `--shot` não simula entrada.
+
+## Etapa 48 — Acessibilidade das páginas internas
+
+- ✅ **Interruptor (`SwitchToggle`) deixou de ser mouse-only:** recebe foco (`Focusable` + `IsTabStop`), mostra o anel de foco compartilhado, responde a Espaço/Enter e ganhou um par de automação com `TogglePattern` — sem o par, o nome dado ao controle não chegava a nenhum leitor de tela. `Toggle()` passou a ser o caminho único de clique, teclado e automação.
+- ✅ **Nome em todos os interruptores:** `FK.Named(...)` na própria declaração do campo — rótulo da linha em Configurações, título do cartão nos Módulos, "Wi-Fi"/"Bluetooth" em Sistema, "Lembretes de beber água" no Foco.
+- ✅ **Botões desenhados à mão com nome e foco:** `FK.Accessible(...)` aplicado em `PillButton`, `GhostPill` e `RoundButton` (cobre as páginas Foco, Mídia, Sistema, Espelho, Ditado e Configurações de uma vez) e nos botões locais de Notas (ferramentas de formatação, modo lista/formatação, lista de notas), Atalhos da Produtividade, arquivos de Arquivos, fixar/remover da Área de transferência, "Parar todos os sons" da Ambência, abas e opções de Configurações.
+- ✅ **Rótulos de escolha (`ChipRow`):** cada opção agora é focável, tem nome, responde a Enter/Espaço e anuncia qual está escolhida (`SetItemStatus`), porque o rótulo sozinho não dizia o estado.
+- ✅ **Uma regra só:** `FK.Focusable(elemento, nome)` (nome + foco + tab stop + anel `K.Ring`) substituiu o mesmo bloco de quatro linhas que estava copiado no interruptor, nas opções e no botão de letra; `FK.Accessible` virou o atalho dos botões. O anel de foco passou a ter `TargetType="FrameworkElement"` — com `Control` ele era ignorado em silêncio nos controles que não são `Control`.
+- ✅ **Tab stop morto removido:** o botão de ajuda das Notas (só tooltip, clique vazio) deixou de ser focável e ganhou nome em português em vez de anunciar o id interno "info".
+- ✅ **Campo de texto e letra da música:** o campo ganhou nome vindo da dica já exibida nele; o botão de letra (um `Border` clicável) ganhou nome, foco, anel e teclado.
+- ⚠️ **O que continua mouse-only, de propósito ou pendente:** `PillSlider` (barras de volume/brilho/tamanho) não tem foco nem setas; o anel do Pomodoro e as rodas de tempo do Timer respondem a clique e rolagem (o campo numérico ao lado é a alternativa por teclado). São o próximo alvo se a acessibilidade seguir adiante.

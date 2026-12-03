@@ -66,6 +66,7 @@ public sealed class SettingsWindow : Window
         var rrow = new StackPanel { Orientation = Orientation.Horizontal };
         rrow.Children.Add(rg); rrow.Children.Add(K.T("Redefinir configurações", 12.5, K.Red, true).Vc());
         var resetBtn = new Button { Style = K.Ghost, Content = rrow, Height = 40, Margin = new Thickness(14, 0, 14, 14), Tag = new CornerRadius(12), Padding = new Thickness(12, 0, 8, 0), HorizontalAlignment = HorizontalAlignment.Stretch, ToolTip = "Volta todas as opções ao padrão de fábrica" };
+        FK.Accessible(resetBtn, "Redefinir configurações");
         resetBtn.Click += (_, _) => ResetAll();
         var sideGrid = new Grid();
         sideGrid.RowDefinitions.Add(new RowDefinition());
@@ -97,6 +98,7 @@ public sealed class SettingsWindow : Window
         var row = new StackPanel { Orientation = Orientation.Horizontal, Width = 168 };
         row.Children.Add(g); row.Children.Add(t.Vc());
         var b = new Button { Style = K.Ghost, Content = row, Height = 40, Margin = new Thickness(0, 0, 0, 4), Tag = new CornerRadius(12), Padding = new Thickness(12, 0, 8, 0), HorizontalAlignment = HorizontalAlignment.Stretch };
+        FK.Accessible(b, title);
         b.Click += (_, _) => SelectTab(idx);
         host.Children.Add(b);
         _nav.Add((b, g, t, build));
@@ -298,7 +300,7 @@ public sealed class SettingsWindow : Window
         g.Margin = new Thickness(0, 2, 0, 2); g.MinHeight = 44;
         var l = K.T(label, 13, K.Fg); l.TextWrapping = TextWrapping.Wrap; l.TextTrimming = TextTrimming.None; l.Margin = new Thickness(0, 0, 16, 0);
         g.Children.Add(l.Vc());
-        var sw = new SwitchToggle(); sw.SnapTo(get());
+        var sw = new SwitchToggle().Named(label); sw.SnapTo(get());
         sw.Toggled += on => { set(on); Settings.Apply(); };
         g.Children.Add(sw.At(col: 1));
         AddRow(p, g);
@@ -367,6 +369,7 @@ public sealed class SettingsWindow : Window
         {
             var tb = K.T(text, 12, K.Label, true); tb.TextTrimming = TextTrimming.None;
             var b = new Button { Style = K.Ghost, Content = tb, Padding = new Thickness(14, 7, 14, 7), Margin = new Thickness(0, 0, 8, 8), Tag = new CornerRadius(10) };
+            FK.Accessible(b, text);
             var val = value;
             b.Click += (_, _) => { set(val); Paint(); Settings.Apply(); };
             opts.Add((b, tb, value)); wrap.Children.Add(b);
@@ -505,7 +508,7 @@ public sealed class SettingsWindow : Window
         var modeLabel = K.T("Ajustar largura e altura separadamente", 13, K.Fg);
         modeLabel.TextWrapping = TextWrapping.Wrap; modeLabel.TextTrimming = TextTrimming.None; modeLabel.Margin = new Thickness(0, 0, 16, 0);
         modeRow.Children.Add(modeLabel.Vc());
-        var modeSw = new SwitchToggle(); modeSw.SnapTo(S.ManualSize);
+        var modeSw = new SwitchToggle().Named("Ajustar largura e altura separadamente"); modeSw.SnapTo(S.ManualSize);
         modeRow.Children.Add(modeSw.At(col: 1));
         Host(p).Children.Add(modeRow);
 
@@ -986,7 +989,7 @@ public sealed class SettingsWindow : Window
         var name = K.T(title, 12, K.Fg, true);
         name.TextTrimming = TextTrimming.CharacterEllipsis; name.VerticalAlignment = VerticalAlignment.Center;
         name.ToolTip = title;
-        var sw = new SwitchToggle { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        var sw = new SwitchToggle { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }.Named(title);
         sw.SnapTo(on);
 
         var tile = new Border

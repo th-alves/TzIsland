@@ -111,8 +111,10 @@ public sealed class ClipboardPage : PageBase
         // botões (alfinete / remover) no canto
         var pin = SmallBtn("pin", it.Pinned ? K.White : K.Dim);
         pin.ToolTip = it.Pinned ? "Desafixar" : "Fixar";
+        FK.Accessible(pin, it.Pinned ? "Desafixar" : "Fixar");
         pin.Click += (_, _) => Svc.Clipboard.TogglePin(it);
         var del = SmallBtn("x", K.Dim); del.ToolTip = "Remover";
+        FK.Accessible(del, "Remover");
         del.Click += (_, _) => Svc.Clipboard.Remove(it);
         var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 4, 4, 0) };
         btns.Children.Add(pin); btns.Children.Add(del.M(2, 0, 0, 0));

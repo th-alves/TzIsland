@@ -126,8 +126,12 @@ sealed class NotesView : PageBase
         acts.Children.Add(RoundBtn("plus", "Nova nota", NewNote, 28, 14, solid: true).M(0, 0, 6, 0));
         acts.Children.Add(RoundBtn("download", "Exportar nota (.txt)", Export, 28, 14, solid: true).M(0, 0, 6, 0));
         acts.Children.Add(RoundBtn("trash", "Excluir nota", Delete, 28, 14).M(0, 0, 6, 0));
-        var info = RoundBtn("info", "", () => { }, 28, 15);
+        // Só informa (o tooltip é a ajuda): nome em português, mas fora da ordem de tabulação — um Tab que não faz
+        // nada é pior que Tab nenhum.
+        var info = RoundBtn("info", "Atalhos de teclado", () => { }, 28, 15);
         info.ToolTip = "Atalhos:\nCtrl+B negrito · Ctrl+I itálico · Ctrl+Shift+X riscado\nCtrl+E código · Ctrl+Shift+L lista · Ctrl+Shift+N numerada\nCtrl+Shift+H título · Ctrl+N nova nota\n\nAs notas são salvas sozinhas, só neste PC.";
+        info.Focusable = false;
+        System.Windows.Input.KeyboardNavigation.SetIsTabStop(info, false);
         ToolTipService.SetInitialShowDelay(info, 150); ToolTipService.SetShowDuration(info, 20000);
         acts.Children.Add(info);
         g.Children.Add(acts.At(col: 4));
@@ -138,6 +142,7 @@ sealed class NotesView : PageBase
     Button SegBtn(UIElement icon, string tip, Action click)
     {
         var b = new Button { Style = K.Ghost, Width = 30, Height = 24, Tag = new CornerRadius(12), Content = icon, ToolTip = tip, Background = Brushes.Transparent };
+        FK.Accessible(b, tip);
         b.Click += (_, _) => click();
         return b;
     }
@@ -151,6 +156,7 @@ sealed class NotesView : PageBase
             Content = Ico.Make(icon, ico, solid ? K.Ink : K.Fg, 2.0)
         };
         if (tip.Length > 0) b.ToolTip = tip;
+        if (tip.Length > 0) FK.Accessible(b, tip);
         b.Click += (_, _) => click();
         return b;
     }
@@ -197,6 +203,7 @@ sealed class NotesView : PageBase
             Style = K.Ghost, Content = sp, Tag = new CornerRadius(12), Height = 54, Margin = new Thickness(1, 0, 1, 4),
             Padding = new Thickness(2, 6, 2, 6), ToolTip = tip, Background = Brushes.Transparent
         };
+        FK.Accessible(b, tip.Length > 0 ? tip : label);
         b.Click += (_, _) => { run(); _edit.Focus(); SyncFmtState(); };
         _fmtBtns[id] = b;
         _format.Children.Add(b);
@@ -332,6 +339,7 @@ sealed class NotesView : PageBase
                 Padding = new Thickness(11, 8, 11, 8), Margin = new Thickness(0, 0, 0, 3), HorizontalContentAlignment = HorizontalAlignment.Stretch
             };
             s.Width = 186;
+            FK.Accessible(b, note.Title);
             b.Click += (_, _) => { Open(note); SetMode(false); };
             _list.Children.Add(b);
         }

@@ -96,6 +96,9 @@ public static class K
     static readonly Style GhostStyle = MakeButtonStyle(true);
     static readonly Style FillStyle = MakeButtonStyle(false);
     public static Style Ghost => GhostStyle;
+
+    /// <summary>Anel de foco compartilhado: os controles desenhados à mão também precisam mostrar onde o teclado está.</summary>
+    public static Style Ring => FocusRing;
     public static Style Fill => FillStyle;
 
     static readonly Style BoxStyle = (Style)XamlReader.Parse($$"""
@@ -190,12 +193,15 @@ public static class K
         VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center
     };
 
-    /// <summary>Anel de foco visível nos alvos só de ícone (Tab/teclado). Antes a ilha era mouse-only.</summary>
+    /// <summary>Anel de foco visível nos alvos só de ícone (Tab/teclado). Antes a ilha era mouse-only.
+    /// <para>TargetType é `FrameworkElement` de propósito: o anel também vai em controles desenhados à mão (o
+    /// interruptor, as opções de escolha, o botão de letra), que não são `Control`. Aplicado a um tipo incompatível, o
+    /// `FocusVisualStyle` é ignorado em silêncio — não falha, só não aparece.</para></summary>
     static readonly Style FocusRing = (Style)XamlReader.Parse($$"""
-<Style {{Ns}} TargetType="Control">
+<Style {{Ns}} TargetType="FrameworkElement">
   <Setter Property="Template">
     <Setter.Value>
-      <ControlTemplate TargetType="Control">
+      <ControlTemplate TargetType="FrameworkElement">
         <Border BorderBrush="#FF0A84FF" BorderThickness="2" CornerRadius="10" Margin="-3"/>
       </ControlTemplate>
     </Setter.Value>
@@ -236,6 +242,8 @@ public static class K
     public static TextBox Box(string hint = "", bool multiline = false)
     {
         var t = new TextBox { Style = BoxStyle, Tag = hint, FontFamily = Font };
+        // O campo não tem rótulo visível: o nome acessível vem da dica que já está dentro dele.
+        if (hint.Length > 0) System.Windows.Automation.AutomationProperties.SetName(t, hint);
         if (multiline) { t.AcceptsReturn = true; t.TextWrapping = TextWrapping.Wrap; t.VerticalContentAlignment = VerticalAlignment.Top; }
         return t;
     }
