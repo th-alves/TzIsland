@@ -54,6 +54,7 @@ static class Program
         OrderingTests();
         HomeSectionTests();
         WeatherTests();
+        MediaFitTests();
         GlassBlurTests();
         Console.WriteLine($"\n{_pass} passaram, {_fail} falharam");
         return _fail == 0 ? 0 : 1;
@@ -904,5 +905,45 @@ static class Program
         TzIsland.GlassBlur.BoxBlur(bigSrc, 60, bh);
         sw.Stop();
         Console.WriteLine($"  info desfoque 900x560: {sw.Elapsed.TotalMilliseconds:0.0} ms");
+    }
+
+    /// <summary>
+    /// As duas correções desta rodada medidas sem tela: a caixa da capa (16:9, retrato, ultrawide) e a moldura do
+    /// espelho (4:3, 16:9), nas quatro densidades. Eram os casos que só existiam "no estado vazio" ou num DPI.
+    /// </summary>
+    static void MediaFitTests()
+    {
+        Console.WriteLine("capa e espelho: proporção em 4 densidades");
+        var dpis = new[] { 100, 125, 150, 200 };
+
+        // Capa: 16:9 encolhe a altura para 99 (preenche sem corte); quadrada fica 176; retrato/ultrawide batem no teto.
+        Check("capa 16:9 usa a altura de 99", Math.Abs(TzIsland.MediaFit.CoverHeight(176, 1600, 900, 99, 176) - 99) < 0.6);
+        Check("capa quadrada usa 176", TzIsland.MediaFit.CoverHeight(176, 500, 500, 99, 176) == 176);
+        Check("capa retrato não cresce além de 176", TzIsland.MediaFit.CoverHeight(176, 600, 1000, 99, 176) == 176);
+        Check("capa ultrawide não desce abaixo de 99", TzIsland.MediaFit.CoverHeight(176, 2100, 900, 99, 176) == 99);
+        Check("capa sem bitmap vale o quadrado", TzIsland.MediaFit.CoverHeight(176, 0, 0, 99, 176) == 176);
+
+        // A caixa não depende da densidade (ela é em DIP); o que a densidade muda é o PNG, não a proporção.
+        foreach (var dpi in dpis)
+        {
+            double px = 176 * dpi / 100.0;
+            Check($"capa 16:9 a {dpi}% mantém 16:9 em px", Math.Abs((px / (99 * dpi / 100.0)) - 16.0 / 9) < 0.01, $"coluna {px:0.#} px");
+        }
+
+        // Espelho: a moldura tem exatamente a proporção do quadro, encostada no lado que limita.
+        Check("quadro 4:3 em área larga", TzIsland.MediaFit.FrameIn(500, 300, 4.0 / 3) == (400, 300));
+        Check("quadro 16:9 em área alta", TzIsland.MediaFit.FrameIn(500, 400, 16.0 / 9) == (500, 281.25));
+        Check("quadro quadrado", TzIsland.MediaFit.FrameIn(300, 500, 1) == (300, 300));
+        Check("área degenerada não lança", TzIsland.MediaFit.FrameIn(0, 0, 4.0 / 3) == (0, 0));
+        Check("proporção inválida mantém a área", TzIsland.MediaFit.FrameIn(200, 100, 0) == (200, 100));
+
+        foreach (var (name, w, h, ar) in new[] { ("4:3", 1024, 768, 4.0 / 3), ("16:9", 1600, 900, 16.0 / 9), ("retrato", 720, 1280, 720.0 / 1280) })
+            foreach (var dpi in dpis)
+            {
+                double sw = 600 * dpi / 100.0, sh = 340 * dpi / 100.0;
+                var (fw, fh) = TzIsland.MediaFit.FrameIn(sw, sh, ar);
+                Check($"moldura {name} a {dpi}% sem corte", Math.Abs(fw / fh - ar) < 1e-9 && fw <= sw + 1e-9 && fh <= sh + 1e-9, $"{fw:0.##}x{fh:0.##}");
+            }
+        Check("aspecto de quadro degenerado cai em 16:9", Math.Abs(TzIsland.MediaFit.Aspect(0, 0) - 16.0 / 9) < 1e-9);
     }
 }

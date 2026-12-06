@@ -18,6 +18,15 @@ TzIsland.exe --bench 600
 
 # no tamanho máximo do modo livre (aceita min, max ou 820x400)
 TzIsland.exe --bench 10 --expanded --size max
+
+# repouso recolhido sem SMTC (o player de quem mede não conta quadros)
+TzIsland.exe --bench 10 --no-media
+
+# portão de regressão: sai com código 1 se p95/RAM/CPU/trabalho passarem do teto
+TzIsland.exe --bench 10 --expanded --gate
+
+# grava a saída num arquivo escolhido, além do bench.txt
+TzIsland.exe --bench 10 --out bench.txt
 ```
 
 `--size` só mexe na cópia em memória dos ajustes: a medição nunca sobrescreve o layout do usuário.
@@ -55,7 +64,7 @@ no relatório copiável (`Ctrl+Shift+M` continua mostrando o medidor de quadro d
 - **áudio**: estado do espectro (`desligado`, `ligado (N)` ou `pedido sem captura`). Sem isso, "recolhido" pode
   significar ocioso (0 quadros) ou com som saindo (~660 quadros por 10 s) — condições que não se comparam.
 
-## Baseline — 30/11/2026 (Release, 10 s)
+## Baseline — 06/12/2026 (Release, 10 s)
 
 `--bench` **descarta a abertura** esperando a ilha assentar: piso de **1,5 s** e, na expandida, o laço de
 animação **parar de pedir quadros** (teto de 3 s). Só então zera as estatísticas de quadro e reinicia a base
@@ -66,18 +75,20 @@ perguntas diferentes.
 
 | Estado | CPU | RAM privada | p95 repouso | Quadros (10 s) | Abertura p95 |
 |---|---|---|---|---|---|
-| Recolhido, nada tocando | **0,0%** | **99 MB** | 10,0 ms* | **24** | — |
-| Recolhido com mídia tocando | 0,7–2,8% | 94–99 MB | 27–28 ms | 383–665 (até 187 longos) | — |
-| Expandido (Início) 760×356 | 0,0% | **116 MB** | — (nenhum) | **0** | 16,7 ms (122 quadros) |
-| Expandido 460×240 | 0,0% | 111 MB | — (nenhum) | **0** | 16,3 ms (118 quadros) |
-| Expandido 900×520 (29/11) | 0,7–2,0% | 136–138 MB | 25,8 ms** | 0–66** | 32–41 ms (~91) |
+| Recolhido, sem mídia (`--no-media`) | **0,4%** | **141 MB** | — (0 quadros) | **0** | — |
+| Recolhido com mídia tocando (SMTC) | 0,9% | 207 MB | 41,9 ms | 304 (~30 fps, `EqBars`) | — |
+| Expandido (Início) 760×356 | 0,8% | **236 MB** | — (nenhum) | **0** | 32,7 ms (91 quadros) |
+| Expandido 460×240 (`--size min`) | 0,8% | 222 MB | — (nenhum) | **0** | 20,3 ms (95 quadros) |
+| Expandido 900×520 (`--size max`) | 0,9% | 240 MB | — (nenhum) | **0** | 20,3 ms (101 quadros) |
 
-\* Os 24 quadros do recolhido ocioso são transições (a mídia parou no meio da janela): o estado final tem
-**0 consumidores** e CPU 0,0%. Antes da Etapa 36 eram ~1280 quadros — o LED ativo respirava mesmo invisível.
+O recolhido sem mídia é o repouso de verdade: **0 consumidores, 0 quadros**. Com uma sessão SMTC tocando, o
+`EqBars` da pílula desenha a ~30 fps de propósito — p95 41,9 ms ali é o intervalo do compositor, não trabalho do app
+(o **trabalho p95 foi 0,33 ms**). `--no-media` desliga o módulo só na cópia em memória, para a linha ociosa ser
+reprodutível sem fechar o player de quem está medindo.
 
-\*\* Uma das execuções no máximo desenhou **701 quadros** nos 10 s de repouso e p95 25,8 ms, sem se repetir nas
-outras — ou havia widget ao vivo animando, ou a tela estava reescalonando. A contagem de quadros é o que diz se
-o p95 daquela execução tem amostra: 0 quadros significa “não existe p95”, não “p95 ótimo”.
+A leitura de 30/11 **não se reproduz** nesta máquina: RAM 99 MB e abertura 16,7 ms foram medidas a 100% de DPI,
+sem sessão de mídia viva e numa build anterior. Estes números substituem aqueles; comparar versões exige a **mesma
+máquina, o mesmo DPI, o mesmo estado e a mesma duração**.
 
 **Meça com a tela ligada.** Com o monitor dormindo (ou a janela ocluída) o DWM para de apresentar, o vsync para
 de entregar quadros e todo p95 vira **250 ms** — o teto do clamp de `dt`. No recolhido o sintoma é o contrário:
@@ -85,8 +96,9 @@ de entregar quadros e todo p95 vira **250 ms** — o teto do clamp de `dt`. No r
 quadro é o repouso saudável. Nos dois casos de defeito o bench vê
 qualquer um dos dois, imprime `AVISO: vsync interrompido … medição inválida`, e a rodada deve ser repetida.
 
-Máquina: Windows x64, .NET 8, build Release. Os números absolutos variam com o hardware, com a tela e com
-a carga da máquina; o que vale é a **comparação** antes/depois, na mesma máquina e no mesmo estado.
+Máquina: **Intel Core i5-12450H, 16 GB, NVIDIA RTX 3050 Laptop + Intel UHD, Windows x64, .NET 8, build Release,
+tela 1920×1080 a 125% de DPI**. Os números absolutos variam com o hardware, com a tela e com a carga da máquina;
+o que vale é a **comparação** antes/depois, na mesma máquina, no mesmo DPI e no mesmo estado.
 
 Três leituras que importam:
 
@@ -94,9 +106,9 @@ Três leituras que importam:
   parado **não existe** e o gate dele é outro — `0` quadros, CPU ~0% e RAM. Com widget ao vivo (mídia
   tocando, download) o laço continua e o p95 volta a valer; a contagem de quadros separa os dois casos.
   Quadros contínuos com a ilha aberta e **nada** acontecendo são regressão de energia.
-- **A abertura é a métrica comparável de animação** (16,7 ms no padrão, 16,3 ms no mínimo em 30/11; era 36/30
-  em 29/11, quando o LED respirava durante a abertura). Ela varia ~10 ms entre execuções: meça três vezes e
-  compare a mediana, nunca um valor isolado.
+- **A abertura é a métrica comparável de animação** (32,7 ms no padrão, 20,3 ms no mínimo e no máximo em 06/12;
+  era 16,7/16,3 em 30/11, a 100% de DPI). Ela varia ~10 ms entre execuções: meça três vezes e compare a mediana,
+  nunca um valor isolado.
 - **Com o espectro rodando o intervalo de quadro sobe (15–28 ms) e o trabalho continua em 0,01 ms.** O app
   não está gastando tempo: quem não apresenta no ritmo é o compositor, e a medição roda ao lado da instância
   normal do app, com o mesmo áudio capturado duas vezes. Antes de tratar isso como regressão, meça com a outra
@@ -109,11 +121,11 @@ Três leituras que importam:
 ## Tamanhos do modo livre
 
 O modo livre deixa a expandida ir de **460×240** a **900×520**, e a RAM acompanha a área (bitmaps do vidro,
-capas, halo, texto rasterizado): 112 MB no mínimo, ~122 MB no padrão e ~142 MB no máximo. O máximo custa
-**+20 MB** sobre o padrão — acima da guarda de +10 MB e esperado, porque a área é 1,7× maior. A guarda
-continua valendo, mas **por tamanho**: compare 900×520 com 900×520.
+capas, halo, texto rasterizado): **222 MB** no mínimo, **236 MB** no padrão e **240 MB** no máximo (06/12, 125% de
+DPI). O máximo custa **+4 MB** sobre o padrão; a guarda de +10 MB continua, mas **por tamanho**: compare 900×520
+com 900×520.
 
-A duração da medição também pesa (a subida dilui: 3 s no padrão deram 191 MB, 10 s deram 123 MB), então
+A duração da medição também pesa (a subida dilui: 3 s no padrão deram 248–249 MB, 10 s deram 236 MB), então
 compare sempre com a mesma janela de tempo.
 
 ## Guarda de regressão
@@ -122,7 +134,8 @@ Comparado ao baseline, uma mudança é aceitável se, na mesma máquina, **no me
 
 - CPU não subir mais de **0,5 ponto percentual**;
 - RAM privada não subir mais de **10 MB**;
-- **trabalho p95** por quadro não passar de **2 ms** (o baseline é 0,56 ms; é o número comparável entre máquinas);
+- **trabalho p95** por quadro não passar de **2 ms** (o baseline desta máquina é **0,33 ms**; é o número comparável
+  entre máquinas);
 - recolhido **em repouso** terminar com **0 consumidores** e no máximo ~50 quadros por 10 s (transições);
   ~1280 quadros era o estado antigo, com o LED respirando escondido. Com mídia tocando o espectro conta
   quadros de propósito — ali o p95 só vale comparado com outra medição também tocando;
@@ -134,7 +147,28 @@ Comparado ao baseline, uma mudança é aceitável se, na mesma máquina, **no me
 Acima disso, a mudança precisa de justificativa explícita (ou ser revertida). Meça recolhido **e**
 expandido: a maior parte do tempo de vida do app é recolhido, e foi ali que o teto de quadros doeu.
 
+## O gate (`--bench --gate`)
+
+O `--bench` vira portão de regressão com `--gate`: ele compara a mediana com os tetos e **sai com código 1** quando
+qualquer um estoura. Tetos sem flags (06/12): p95 de quadro **≤ 50 ms**, trabalho p95 **≤ 2 ms**, CPU **≤ 3%**,
+RAM **≤ 230 MB recolhido / ≤ 260 MB expandido**. Sobrescreva por execução com `--max-p95`, `--max-work`,
+`--max-cpu` e `--max-ram`. Medição inválida (vsync interrompido) também reprova — não dá para aprovar o que não foi
+medido.
+
+```bash
+TzIsland.exe --bench 10 --no-media --gate
+TzIsland.exe --bench 10 --expanded --gate --max-ram 250
+```
+
+`p95` e `trabalho` só entram no gate quando houve quadro: no expandido parado o repouso saudável é **0 quadros**, e
+tratar isso como "p95 0" inventaria um ótimo que não existe. `--out caminho.txt` grava a mesma saída do bench num
+arquivo escolhido.
+
 ## O que já foi medido nesta rodada
+
+- **Vidro ao vivo** (06/12): expandido com `--look liquid` e recaptura a 2 Hz — **0 quadros** de repouso, CPU
+  **1,0%**, RAM 231 MB, abertura p95 20,9 ms — passa no gate. A recaptura custa ~4 ms por foto e não pede quadro
+  (o timer não alimenta o laço de animação), então o repouso continua sem desenhar.
 
 - **Modo economia em bateria** (Etapa 24): em bateria < 20% ou com a economia do Windows, o tique passa
   de 1 s para 4 s, o espectro e o HUD param, e clima/calendário são suspensos. Não altera nenhuma

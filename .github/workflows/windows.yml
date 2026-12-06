@@ -25,6 +25,11 @@ jobs:
       - name: Tests
         run: dotnet run --project Tests -c Release
 
+      # O caso que a última release mostrou faltar: instanciar IslandWindow nos estados recolhido/expandido e
+      # reprovar em qualquer exceção (a matriz abaixo só reprovava PNG branco). Offscreen: nada aparece no desktop.
+      - name: O app abre (smoke, offscreen)
+        run: dotnet run --project TzIsland.csproj -c Release --no-build -- --smoke
+
       # Matriz de DPI (4 densidades x Clássico/Flutuante) sem abrir janela: o harness usa RenderOnly,
       # então nada pisca no desktop e a tela não é capturada. Cada caso é conferido pelo tamanho em
       # pixels e pela fração de pixels desenhados; sai com código 1 se algum sair em branco.
@@ -37,4 +42,17 @@ jobs:
         with:
           name: dpi-matrix
           path: shots/dpi-matrix
+          if-no-files-found: warn
+
+      # As duas correções que só tinham sido vistas no estado vazio: capa 16:9 sintética e quadro falso de câmera
+      # (4:3 e 16:9) na moldura do espelho, nas 4 densidades. Sem Spotify, YouTube ou webcam.
+      - name: Fixtures (capa 16:9 e espelho 4:3/16:9)
+        run: dotnet run --project TzIsland.csproj -c Release --no-build -- --shot shots/fixtures --fixture
+
+      - name: Salvar as fixtures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fixtures
+          path: shots/fixtures
           if-no-files-found: warn

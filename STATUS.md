@@ -1,14 +1,15 @@
 # Registro de funcionalidades — TzIsland 2.0
 
 Legenda: ✅ implementado · 🟡 implementado com limitação · ⛔ bloqueado por limitação técnica · ⏳ pendente
-**IMPORTANTE:** este código foi escrito num ambiente Linux, sem Windows. Foi verificado apenas por análise de sintaxe
-(Roslyn), compilação dos módulos de lógica com stubs e validação do XAML embutido. **Nada foi executado em Windows.**
-Todos os itens abaixo precisam ser testados por você no primeiro `dotnet run`; marque o que falhar e mande o erro.
+**Estado:** o app é compilado e executado em **Windows 10/11 x64** (o aviso antigo de "escrito no Linux, nada executado
+no Windows" não vale mais). A cada push o CI compila, roda os testes de núcleo, a matriz de DPI, o caso **o app abre**
+(`--smoke`, instancia a janela nos estados recolhido/expandido) e as **fixtures** de capa 16:9 e moldura do espelho
+(`--fixture`). Os números de desempenho medidos nesta máquina, com data, estão em `docs/PERF.md`.
 
 ## Etapa 1 — Estrutura principal
 - ✅ Ilha no topo com estilos Clássico e Flutuante
 - ✅ Aparências Liquid Glass / Dark Glass / Solid Black
-- 🟡 Vidro: o desfoque é uma *captura* do que está atrás, feita ao expandir (não acompanha o fundo em tempo real)
+- ✅ Vidro: captura do que está atrás, refeita **a cada 500 ms enquanto a ilha está aberta** (teto de frequência; antes era só a foto do instante em que abriu e ficava velha quando a janela de trás mexia)
 - ✅ Largura/altura (expandida e recolhida), posição (centro/esq./dir./arrastada), arrastar para reposicionar
 - ✅ Animações de mola (expandir, recolher, banner, troca de página, indicador, botões)
 - ✅ Expandir por hover e/ou clique, atraso configurável; recolhimento por inatividade
@@ -36,7 +37,7 @@ Todos os itens abaixo precisam ser testados por você no primeiro `dotnet run`; 
 - ⛔ Limites de uso (sessão/semana) por API oficial: não existe para Claude Code/Codex/Cursor; anéis só com dados que você fornecer
 - 🟡 Ícones dos provedores: usamos badges de letra (não embutimos logos de marcas)
 - ✅ Bandeja de arquivos: adicionar, arrastar para fora, abrir, remover sem apagar, ligar/desligar monitoramento
-- ✅ Mirror: seleção de câmera, abre só quando ligado, fecha ao sair; sem gravação
+- ✅ Mirror: seleção de câmera, moldura na **proporção do quadro** (4:3, 16:9…), espelhar ligado/desligado, escolha de resolução/FPS, tela cheia com um clique; abre só quando ligado, fecha ao sair; sem gravação
 - 🟡 Ditado: reconhecimento do Windows (exige "reconhecimento de voz online" ativo); texto vai ao clipboard/colar na janela ativa
 - ✅ Widgets: clima (Open-Meteo), previsão de 3 dias, bateria, música
 - ⛔ Tela de bloqueio: sem API pública; widgets ficam dentro da ilha
@@ -77,7 +78,7 @@ Todos os itens abaixo precisam ser testados por você no primeiro `dotnet run`; 
 - ✅ Paleta global neutra: preto puro, cartões #141416, bordas 1 px, acento monocromático (branco). Cada seção usa no máximo uma cor (violeta na mídia, azul na água, verde nos switches). Tokens renomeados: `Coral`→`Accent`, `CoralGradient`→`AccentGradient`, `Blue`→`Sky`
 - ✅ Fonte **Inter** embutida (pasta `Fonts/`, licença OFL) com algarismos tabulares nos números; rótulos em caixa alta espaçada (`K.Cap`/`K.Spaced`); se a fonte falhar, cai para Segoe UI Variable
 - ✅ **Timers** refeito no layout da referência: Pomodoro (anel branco), Temporizador (ondas + chips + Iniciar/Cancelar), Cronômetro (lista de voltas rolável), Beber água (gotas + switch verde)
-- ✅ **Mídia** no estilo "Now Playing": capa arredondada, origem + equalizador, barra violeta com bolinha, três botões
+- ✅ **Mídia** no estilo "Now Playing": capa arredondada, origem + equalizador, barra violeta com bolinha, três botões. Capa de vídeo 16:9 preenche sem corte; capa retrato/ultrawide pode ser mostrada inteira (Configurações → Efeitos → "Capa inteira")
 - ✅ **Recolhida com mídia tocando:** só o ícone (música/vídeo) à esquerda e o espectro real do áudio à direita (`SpectrumService`: loopback WASAPI + FFT; só captura quando há consumidor)
 - ✅ **Notas** no estilo da referência (lista + editor monoespaçado, lixeira vermelha, "salvo HH:mm")
 - ✅ **Ambientação (nova):** 8 sons em camadas (chuva, floresta, cafeteria, escritório, lo-fi, fogueira, riacho, ondas), volume por som, volume geral, desligar sozinho em 15/30/60 min (fade de ~12 s) e "Parar tudo"

@@ -9,6 +9,11 @@ public partial class App : Application
     int _bench;                       // segundos de medição (--bench); 0 = execução normal
     (double w, double h)? _benchSize; // tamanho expandido usado só na medição (--size), nunca gravado
     readonly List<BenchRun> _runs = new();   // rodadas da medição atual (--bench)
+    string? _benchOut;                // --out: cópia do relatório de medição num caminho escolhido
+    bool _gate;                       // --gate: teto de p95/RAM/trabalho vira código de saída
+    // Tetos do gate sem flags: os medidos em 06/12/2026 (docs/PERF.md) com margem para a variação da máquina.
+    double _gateP95 = 50, _gateWork = 2, _gateRam = 230, _gateCpu = 3;
+    bool _doctor;                     // --doctor: despeja o diagnóstico e encerra
     (bool expanded, double settleSec, double openP95, long openFrames) _benchCtx;   // preenchido quando a ilha assenta
 
     protected override void OnStartup(StartupEventArgs e)
@@ -20,13 +25,20 @@ public partial class App : Application
         // Harness de verificação visual (dev): não passa pelo mutex/bandeja/serviços.
         if (Shot.Parse(e.Args) is Shot.Args shot) { RunShot(shot, e.Args); return; }
 
+        // "O app abre": instancia a ilha nos dois estados e falha em qualquer exceção. É o caso que faltava no CI —
+        // a última release quebrou exatamente ao construir a janela, e a matriz de DPI só reprovava PNG branco.
+        if (e.Args.Contains("--smoke")) { RunSmoke(); return; }
+
+        // Diagnóstico completo (dev): roda o app de verdade, imprime tudo e encerra.
+        if (e.Args.Contains("--doctor")) _doctor = true;
+
         // Medição de custo (dev): roda o app de verdade por N segundos e imprime CPU/RAM/p95.
         int bi = Array.IndexOf(e.Args, "--bench");
         if (bi >= 0 && bi + 1 < e.Args.Length && int.TryParse(e.Args[bi + 1], out var secs)) _bench = Math.Clamp(secs, 1, 600);
 
         var cli = Cli.Parse(e.Args);
 
-        if (_bench == 0)
+        if (_bench == 0 && !_doctor)
         {
             _mutex = new Mutex(true, "TzIsland.SingleInstance", out bool first);
             if (!first)
@@ -91,7 +103,8 @@ public partial class App : Application
         if (cli != null) Hub.HandleIpc(cli);
         // Proteção contra esquecimento: um zip por dia, sem bloquear a abertura.
         Task.Run(() => Backup.AutoBackupIfDue());
-        if (_bench > 0) StartBench(e.Args.Contains("--expanded"));
+        if (_doctor) StartDoctor();
+        else if (_bench > 0) StartBench(e.Args.Contains("--expanded"), e.Args);
     }
 
     /// <summary>
@@ -100,9 +113,26 @@ public partial class App : Application
     /// bench.txt: três rodadas por medição, com a mediana na linha principal. É a régua de
     /// qualquer decisão de desempenho — sem depender de alguém olhar a tela.
     /// </summary>
-    void StartBench(bool expanded)
+    void StartBench(bool expanded, string[] args)
     {
         Perf.AttachConsole();
+        // Gate: sem teto explícito, usa a guarda de regressão documentada em docs/PERF.md. p95/RAM/trabalho acima
+        // do teto fazem o processo sair com código 1 — é o que transforma o --bench de relatório em portão de CI.
+        _gate = args.Contains("--gate");
+        if (_gate)
+        {
+            double Num(string flag, double fallback)
+            {
+                int i = Array.IndexOf(args, flag);
+                return i >= 0 && i + 1 < args.Length && double.TryParse(args[i + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : fallback;
+            }
+            _gateP95 = Num("--max-p95", _gateP95);
+            _gateWork = Num("--max-work", _gateWork);
+            _gateRam = Num("--max-ram", expanded ? 260 : 230);
+            _gateCpu = Num("--max-cpu", _gateCpu);
+        }
+        int oi = Array.IndexOf(args, "--out");
+        if (oi >= 0 && oi + 1 < args.Length) _benchOut = args[oi + 1];
         if (expanded) IslandWindow.Instance?.OpenPage("home");
         // A abertura é descartada: o morph da forma (~620 ms) e a cascata dos cartões entregam ~100 quadros
         // de 30+ ms que mediriam o custo de abrir, não o de ficar aberto. As estatísticas de quadro e a base
@@ -181,8 +211,26 @@ public partial class App : Application
         // intervalo. Nos dois casos a medição não vale — e é melhor dizer isso do que entregar um número que parece ótimo.
         // No recolhido, zero quadro só acusa defeito se havia alguém pedindo quadro: sem consumidor o repouso é o
         // laço desligado (Etapa 36), não o vsync parado.
-        if (openP95 >= 250 || _runs.Any(r => r.P95 >= 250 || (!expanded && r.Frames == 0 && r.Sinks > 0)))
+        bool invalid = openP95 >= 250 || _runs.Any(r => r.P95 >= 250 || (!expanded && r.Frames == 0 && r.Sinks > 0));
+        if (invalid)
             line += " · AVISO: vsync interrompido (tela dormindo/ocluída) — medição inválida, repita com a tela ligada";
+        if (_gate)
+        {
+            var bad = new List<string>();
+            if (invalid) bad.Add("medição inválida");
+            double cpu = MedOf(r => r.Cpu), ram = MedOf(r => r.Ram);
+            if (cpu > _gateCpu) bad.Add($"CPU {cpu:0.0}% > {_gateCpu:0.0}%");
+            if (ram > _gateRam) bad.Add($"RAM {ram:0} MB > {_gateRam:0} MB");
+            // p95 e trabalho só valem quando houve quadro: "0 quadros" é repouso saudável, não p95 ótimo.
+            if (sampled.Count > 0)
+            {
+                double p95 = MedSampled(r => r.P95), work = MedSampled(r => r.Work);
+                if (p95 > _gateP95) bad.Add($"p95 {p95:0.0} ms > {_gateP95:0.0} ms");
+                if (work > _gateWork) bad.Add($"trabalho p95 {work:0.00} ms > {_gateWork:0.00} ms");
+            }
+            line += bad.Count == 0 ? " · GATE ok" : " · GATE FALHOU: " + string.Join("; ", bad);
+            Environment.ExitCode = bad.Count == 0 ? 0 : 1;
+        }
         var lines = new List<string> { line };
         for (int i = 0; i < _runs.Count; i++)
         {
@@ -191,7 +239,10 @@ public partial class App : Application
             lines.Add($"  r{i + 1} · CPU {r.Cpu:0.0}% · RAM {r.Ram:0} MB · pico {r.Peak:0} MB · aloca {r.Alloc:0.00} MB/s · {r.Gdi} GDI / {r.User} USER · {frames}");
         }
         try { foreach (var l in lines) Console.WriteLine(l); } catch { }
-        try { File.WriteAllText(Path.Combine(Settings.DataDir, "bench.txt"), string.Join(Environment.NewLine, lines) + Environment.NewLine); } catch (Exception ex) { Log.Write(ex); }
+        string text = string.Join(Environment.NewLine, lines) + Environment.NewLine;
+        try { File.WriteAllText(Path.Combine(Settings.DataDir, "bench.txt"), text); } catch (Exception ex) { Log.Write(ex); }
+        if (_benchOut is { Length: > 0 } output)
+            try { File.WriteAllText(output, text); } catch (Exception ex) { Log.Write(ex); }
     }
 
     /// <summary>Mediana; com número par de amostras, a média das duas centrais.</summary>
@@ -244,6 +295,9 @@ public partial class App : Application
         // O tema também entra na medição: com o salvo (preto sólido) a captura do vidro — o trabalho caro da
         // abertura — nunca roda, e o --bench não mede o que se quer comparar.
         if (LookOf(args) is { } look) Settings.Current.Look = look;
+        // --no-media: o repouso recolhido sem SMTC (o canal tocando de propósito conta quadros e não é "ocioso").
+        // Mexe só na cópia em memória, como o --size: a próxima abertura normal volta ao ajuste do usuário.
+        if (args.Contains("--no-media")) Settings.Current.Modules["media"] = false;
         int i = Array.IndexOf(args, "--size");
         if (i < 0 || i + 1 >= args.Length) return;
         string v = args[i + 1].Trim().ToLowerInvariant();
@@ -304,6 +358,7 @@ public partial class App : Application
             return;
         }
 
+        if (shot.Fixture) { RunFixtures(shot); return; }
         if (shot.Matrix) { RunDpiMatrix(shot); return; }
 
         var win = new IslandWindow();
@@ -374,6 +429,146 @@ public partial class App : Application
         // Código de saída explícito: é o que o workflow lê. O Main gerado pelo WPF é void, então
         // Shutdown() sempre sairia com 0 e a matriz nunca falharia no CI.
         Environment.Exit(failures == 0 ? 0 : 1);
+    }
+
+    /// <summary>
+    /// "O app abre": o caso que faltava. Instancia IslandWindow em RenderOnly nos estados recolhido e expandido,
+    /// nos dois estilos, e reprova em QUALQUER exceção — a última release quebrou justamente ao construir a janela,
+    /// e a matriz de DPI só olhava se o PNG saía branco. Roda no CI (<c>--smoke</c>) e não abre nada no desktop.
+    /// </summary>
+    async void RunSmoke()
+    {
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        Settings.Load();
+        var lines = new List<string> { "smoke: a ilha abre (RenderOnly) em recolhido e expandido" };
+        int failures = 0;
+        string dir = Path.Combine(Path.GetTempPath(), "tzsmoke-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            foreach (var state in new[] { "collapsed", "expanded" })
+                foreach (var style in new[] { IslandStyle.Floating, IslandStyle.Classic })
+                {
+                    string mode = style == IslandStyle.Floating ? "flutuante" : "classico";
+                    try
+                    {
+                        var win = new IslandWindow { RenderOnly = true, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+                        win.Show();
+                        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                        win.ApplyShotState(state);
+                        win.UpdateLayout();
+                        string path = Shot.Save((FrameworkElement)win.Content, win.Width, win.Height, dir, $"smoke-{state}-{mode}", 1);
+                        var info = Shot.Inspect(path);
+                        bool ok = win.Content != null && info.Width > 0 && info.Ink >= 0.02;
+                        if (!ok) failures++;
+                        lines.Add($"  {(ok ? "ok  " : "FALHOU")} {state} {mode} · {info.Width}x{info.Height} · tinta {info.Ink:P0}");
+                        win.Close();
+                    }
+                    catch (Exception e)
+                    {
+                        failures++;
+                        lines.Add($"  FALHOU {state} {mode} · {e.GetType().Name}: {e.Message}");
+                        Log.Write(e);
+                    }
+                }
+        }
+        catch (Exception e) { failures++; lines.Add("  FALHOU: " + e.Message); Log.Write(e); }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+        try { foreach (var l in lines) Console.WriteLine(l); } catch { }
+        try { File.WriteAllLines(Path.Combine(Settings.DataDir, "smoke.txt"), lines); } catch { }
+        Environment.Exit(failures == 0 ? 0 : 1);
+    }
+
+    /// <summary>
+    /// Fixtures reproduzíveis das duas correções que só foram vistas no estado vazio: capa 16:9 sintética na tela de
+    /// Mídia e quadro falso de câmera (4:3 e 16:9) na moldura do espelho, nas 4 densidades. Sem Spotify, YouTube ou
+    /// webcam; roda no CI (<c>--fixture</c>) e reprova se o PNG sair vazio.
+    /// </summary>
+    async void RunFixtures(Shot.Args shot)
+    {
+        var lines = new List<string> { "fixtures · capa 16:9 e espelho 4:3/16:9 · 4 densidades · offscreen" };
+        int failures = 0;
+        Settings.Current.Look = IslandLook.SolidBlack;   // determinístico: nada de captura de tela
+        Settings.Current.BlurAmount = 0;
+        Settings.Current.Style = IslandStyle.Floating;
+        Settings.Current.CollapsedWidth = 150; Settings.Current.CollapsedHeight = 36;
+        Settings.Current.ExpandedWidth = 760; Settings.Current.ExpandedHeight = 356;
+        Settings.Current.CoverContain = false;
+        Svc.Media.HasSession = true; Svc.Media.Title = "Fixture"; Svc.Media.Artist = "Sintético"; Svc.Media.App = "Harness";
+        try
+        {
+            foreach (var dpi in Shot.Args.Dpis)
+            {
+                double sc = dpi / 100.0;
+
+                // 1) Capa 16:9 na página de Mídia expandida: a caixa encolhe para 99 px e a arte preenche sem corte.
+                Svc.Media.Cover = Shot.SyntheticCover(1600, 900);
+                var mw = await FixtureWindow("media");
+                string mp = Shot.Save((FrameworkElement)mw.Content, mw.Width, mw.Height, shot.Dir, $"fixture-dpi{dpi}-media-16x9", sc);
+                var mi = Shot.Inspect(mp);
+                double box = MediaFit.CoverHeight(176, 16, 9, 99, 176);
+                int pw = (int)Math.Ceiling(mw.Width * sc), ph = (int)Math.Ceiling(mw.Height * sc);
+                bool mok = mi.Width == pw && mi.Height == ph && mi.Ink >= 0.05 && Math.Abs(box - 99) < 0.6;
+                if (!mok) failures++;
+                lines.Add($"{dpi,3}% · mídia capa 16:9 · caixa {box:0} px · tinta {mi.Ink:P0}{(mok ? "" : "  FALHOU")}");
+                mw.Close();
+
+                // 2) Moldura do espelho: 4:3 e 16:9, cada uma com a proporção do quadro, sem corte nem faixa.
+                foreach (var (tag, cw, ch) in new[] { ("4x3", 1024, 768), ("16x9", 1600, 900) })
+                {
+                    var win = await FixtureWindow("mirror");
+                    Svc.Camera.FixtureFrame(Shot.SyntheticFrame(cw, ch));
+                    await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                    win.UpdateLayout();
+                    string p = Shot.Save((FrameworkElement)win.Content, win.Width, win.Height, shot.Dir, $"fixture-dpi{dpi}-mirror-{tag}", sc);
+                    var info = Shot.Inspect(p);
+                    double ar = MediaFit.Aspect(cw, ch);
+                    int mwp = (int)Math.Ceiling(win.Width * sc), mhp = (int)Math.Ceiling(win.Height * sc);
+                    bool ok = info.Width == mwp && info.Height == mhp && info.Ink >= 0.05;
+                    if (!ok) failures++;
+                    lines.Add($"{dpi,3}% · espelho {tag} ({ar:0.##}:1) · tinta {info.Ink:P0}{(ok ? "" : "  FALHOU")}");
+                    win.Close();
+                }
+                Svc.Camera.FixtureFrame(null);
+            }
+        }
+        catch (Exception e) { failures++; lines.Add("erro: " + e.Message); Log.Write(e); }
+        try { File.WriteAllLines(Path.Combine(shot.Dir, "fixtures-report.txt"), lines); } catch (Exception e) { Log.Write(e); failures++; }
+        try { foreach (var l in lines) Console.WriteLine(l); } catch { }
+        Environment.Exit(failures == 0 ? 0 : 1);
+    }
+
+    async Task<IslandWindow> FixtureWindow(string page)
+    {
+        var win = new IslandWindow { RenderOnly = true, WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000 };
+        win.Show();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        win.ShotPage(page);
+        win.ApplyShotState("expanded");
+        win.UpdateLayout();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);   // deixa o Shown assíncrono (câmeras) terminar
+        return win;
+    }
+
+    /// <summary>Diagnóstico inteiro num comando: sobe o app, espera os serviços, imprime e encerra.</summary>
+    void StartDoctor()
+    {
+        Perf.AttachConsole();
+        var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.5) };
+        t.Tick += async (_, _) =>
+        {
+            t.Stop();
+            try
+            {
+                Perf.Sample();
+                string text = await Doctor.ReportAsync(IslandWindow.Instance);
+                try { File.WriteAllText(Path.Combine(Settings.DataDir, "doctor.txt"), text); } catch (Exception e) { Log.Write(e); }
+                try { Console.WriteLine(text); } catch { }
+                Log.Write("doctor: relatório em doctor.txt");
+            }
+            catch (Exception e) { Log.Write(e); Environment.ExitCode = 1; }
+            Shutdown();
+        };
+        t.Start();
     }
 
     void OnSettings()

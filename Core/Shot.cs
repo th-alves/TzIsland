@@ -15,7 +15,7 @@ namespace TzIsland;
 /// capturada, então é seguro rodar em CI (e o código de saída vira 1 se algum caso sair em branco).
 public static class Shot
 {
-    public readonly record struct Args(string Dir, string State, string? Page, double Scale, double Dpi, bool Matrix, string? Look)
+    public readonly record struct Args(string Dir, string State, string? Page, double Scale, double Dpi, bool Matrix, string? Look, bool Fixture)
     {
         /// <summary>Densidades que o Windows entrega de verdade (100%, 125%, 150% e 200%).</summary>
         public static readonly int[] Dpis = { 100, 125, 150, 200 };
@@ -31,7 +31,7 @@ public static class Shot
         double scale = double.TryParse(Val("--scale"), NumberStyles.Float, CultureInfo.InvariantCulture, out var sc) && sc > 0 ? sc : 1;
         double dpi = double.TryParse(Val("--dpi"), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? Math.Clamp(d, 50, 400) : 0;
         return new Args(a[i + 1], (Val("--state") ?? "collapsed").ToLowerInvariant(), Val("--page"),
-            Math.Clamp(scale, 0.5, 3), dpi, a.Contains("--matrix"), Val("--look")?.ToLowerInvariant());
+            Math.Clamp(scale, 0.5, 3), dpi, a.Contains("--matrix"), Val("--look")?.ToLowerInvariant(), a.Contains("--fixture"));
     }
 
     /// <summary>Tamanho real do PNG e fração de pixels com alfa (o quanto foi de fato desenhado).</summary>
@@ -57,6 +57,49 @@ public static class Shot
                 if (px[y * stride + x * 4 + 3] > 8) ink++;
             }
         return new Info(w, h, total == 0 ? 0 : (double)ink / total);
+    }
+
+    /// <summary>
+    /// Capa sintética para o harness de fixtures: um degradê reconhecível, sem depender de Spotify/YouTube.
+    /// Devolve exatamente a proporção pedida (é ela que a tela de Mídia usa para dimensionar a caixa).
+    /// </summary>
+    public static BitmapImage SyntheticCover(int width, int height)
+    {
+        var bmp = Pixels(width, height);
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(bmp));
+        using var ms = new MemoryStream();
+        enc.Save(ms);
+        ms.Position = 0;
+        var img = new BitmapImage();
+        img.BeginInit();
+        img.CacheOption = BitmapCacheOption.OnLoad;
+        img.StreamSource = ms;
+        img.EndInit();
+        img.Freeze();
+        return img;
+    }
+
+    /// <summary>Quadro falso de câmera (4:3, 16:9...) para o espelho ser verificável sem webcam.</summary>
+    public static WriteableBitmap SyntheticFrame(int width, int height) => Pixels(width, height);
+
+    static WriteableBitmap Pixels(int width, int height)
+    {
+        int w = Math.Max(1, width), h = Math.Max(1, height), stride = w * 4;
+        var px = new byte[stride * h];
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int i = y * stride + x * 4;
+                px[i] = (byte)(40 + 190 * x / w);          // B
+                px[i + 1] = (byte)(30 + 170 * y / h);      // G
+                px[i + 2] = (byte)(210 - 150 * y / h);     // R
+                px[i + 3] = 255;
+            }
+        var bmp = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgra32, null);
+        bmp.WritePixels(new Int32Rect(0, 0, w, h), px, stride, 0);
+        bmp.Freeze();
+        return bmp;
     }
 
     /// <summary>
