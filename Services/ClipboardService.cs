@@ -243,16 +243,28 @@ public sealed class ClipboardService
     static void SavePng(ClipItem it)
     {
         if (it.Image == null) return;
+        var img = it.Image;
+        string path;
         try
         {
             Directory.CreateDirectory(ClipDir);
-            it.ImagePath = System.IO.Path.Combine(ClipDir, it.Id + ".png");
-            var enc = new PngBitmapEncoder(); enc.Frames.Add(BitmapFrame.Create(it.Image));
-            using var ms = new MemoryStream();
-            enc.Save(ms);
-            File.WriteAllBytes(it.ImagePath, Dpapi.Protect(ms.ToArray()));
+            path = it.ImagePath = System.IO.Path.Combine(ClipDir, it.Id + ".png");
         }
-        catch (Exception e) { Log.Write(e); }
+        catch (Exception e) { Log.Write(e); return; }
+        void Write()
+        {
+            try
+            {
+                var enc = new PngBitmapEncoder(); enc.Frames.Add(BitmapFrame.Create(img));
+                using var ms = new MemoryStream();
+                enc.Save(ms);
+                File.WriteAllBytes(path, Dpapi.Protect(ms.ToArray()));
+            }
+            catch (Exception e) { Log.Write(e); }
+        }
+        // Codificar o PNG de uma captura de tela leva centenas de ms: fixar travava a ilha. Congelada, a imagem pode
+        // ser lida de qualquer thread; senão (CanFreeze falhou) segue no caminho antigo para não perder o arquivo.
+        if (img.IsFrozen) Task.Run(Write); else Write();
     }
 
     static void DeletePng(ClipItem it)
