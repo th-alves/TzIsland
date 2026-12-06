@@ -196,14 +196,15 @@ public static class K
     };
 
     /// <summary>Anel de foco visível nos alvos só de ícone (Tab/teclado). Antes a ilha era mouse-only.
-    /// <para>TargetType é `FrameworkElement` de propósito: o anel também vai em controles desenhados à mão (o
-    /// interruptor, as opções de escolha, o botão de letra), que não são `Control`. Aplicado a um tipo incompatível, o
-    /// `FocusVisualStyle` é ignorado em silêncio — não falha, só não aparece.</para></summary>
+    /// <para>O `Style` não tem `TargetType` e o setter é `Control.Template`: `Template` só existe em `Control`, então
+    /// `TargetType="FrameworkElement"` (e `Property="Template"`) fazia o `XamlReader.Parse` lançar dentro do
+    /// construtor estático de `K` — o app morria ao abrir. Com `Control.Template` o mesmo template continua valendo
+    /// para os controles desenhados à mão (interruptor, opções de escolha, botão de letra), que não são `Control`.</para></summary>
     static readonly Style FocusRing = (Style)XamlReader.Parse($$"""
-<Style {{Ns}} TargetType="FrameworkElement">
-  <Setter Property="Template">
+<Style {{Ns}}>
+  <Setter Property="Control.Template">
     <Setter.Value>
-      <ControlTemplate TargetType="FrameworkElement">
+      <ControlTemplate>
         <Border BorderBrush="#FF0A84FF" BorderThickness="2" CornerRadius="10" Margin="-3"/>
       </ControlTemplate>
     </Setter.Value>
