@@ -4,6 +4,15 @@ namespace TzIsland;
 public interface IFrameSink
 {
     bool Step(double dt);
+    /// <summary>
+    /// Intervalo mínimo entre passos (s). 0 = precisa de todo quadro do vsync. Enquanto TODOS os consumidores ativos
+    /// declaram um intervalo, o relógio sai do CompositionTarget.Rendering (que mantém a UI acordando na taxa do
+    /// monitor) e passa a um timer de thread de 33 ms postando no dispatcher: o espectro a 30 fps deixa de custar 144
+    /// acordadas por segundo.
+    /// <para>O valor NÃO é usado como intervalo: o host só distingue "precisa de todo quadro" de "tolera o relógio
+    /// lento", e o passo lento é de 33 ms fixos. Quem declara 1/30 conta o próprio acumulado (ver EqBars.Step).</para>
+    /// </summary>
+    double MinInterval => 0;
 }
 
 /// <summary>
@@ -15,10 +24,17 @@ public static class MotionHost
 {
     static readonly List<IFrameSink> Sinks = new();
     static readonly List<IFrameSink> Buffer = new();
+    static readonly HashSet<IFrameSink> Set = new();   // pertinência em O(1): Contains na lista era O(n) por consumidor, por quadro
     static bool _on;
     static long _last;
     static bool _paused;
     static bool _stepping;      // já dentro de um passo por quadro (ver OnRender)
+    static bool _slow;          // relógio em modo lento (timer) em vez de CompositionTarget.Rendering
+    static bool _render;        // há assinatura de Rendering ativa
+    static int _fast;           // consumidores que pedem todo quadro (MinInterval = 0)
+    static System.Threading.Timer? _slowT;
+    static System.Windows.Threading.Dispatcher? _ui;
+    static int _tickQueued;     // um passo por tique: o dispatcher não acumula pedidos atrasados
 
     /// <summary>
     /// Pausado quando a ilha está oculta, a sessão está bloqueada ou a máquina dormindo —
@@ -44,35 +60,78 @@ public static class MotionHost
         ? "nenhum"
         : string.Join(", ", Sinks.GroupBy(s => s.GetType().Name).Select(g => g.Count() == 1 ? g.Key : $"{g.Key}×{g.Count()}"));
     public static bool Running => _on;
-    public static int RenderSubscriptions => _on ? 1 : 0;
+    public static int RenderSubscriptions => _render ? 1 : 0;
 
     public static void Attach(IFrameSink sink)
     {
-        if (sink == null || Sinks.Contains(sink)) return;
+        if (sink == null || !Set.Add(sink)) return;
         Sinks.Add(sink);
+        if (sink.MinInterval <= 0) _fast++;
         Kick();
     }
 
-    public static void Detach(IFrameSink sink) => Sinks.Remove(sink);
+    static void Drop(IFrameSink s)
+    {
+        if (!Set.Remove(s)) return;
+        Sinks.Remove(s);
+        if (s.MinInterval <= 0) _fast--;
+    }
+
+    public static void Detach(IFrameSink sink)
+    {
+        Drop(sink);
+        if (_on && Sinks.Count > 0 && (_fast == 0) != _slow) Kick();   // mudou o perfil dos consumidores: troca de relógio
+    }
+
+    static void StopDriver()
+    {
+        if (_render) { CompositionTarget.Rendering -= OnRender; _render = false; }
+        try { _slowT?.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
+    }
 
     public static void Kick()
     {
-        if (_on || Paused || Sinks.Count == 0) return;
-        _on = true;
+        if (Paused || Sinks.Count == 0) return;
+        bool slow = _fast == 0;
+        if (_on && _slow == slow) return;
+        StopDriver();
+        _on = true; _slow = slow;
         _last = Stopwatch.GetTimestamp();
-        CompositionTarget.Rendering += OnRender;
+        if (slow)
+        {
+            // O DispatcherTimer anda no WM_TIMER, que o Windows 11 coalesce: 33 ms viravam 46,8 ms e o espectro caía
+            // para 21 fps. Um timer de thread entrega os 33 ms e o passo continua no dispatcher, em prioridade Render.
+            // O dispatcher da UI, não o da thread que chamou: um Attach vindo de evento de serviço numa thread de
+            // pool pegaria o dispatcher dela (sem laço), e o passo nunca rodaria.
+            _ui ??= System.Windows.Application.Current?.Dispatcher ?? System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            _slowT ??= new System.Threading.Timer(_ => PostTick(), null, Timeout.Infinite, Timeout.Infinite);
+            _slowT.Change(33, 33);
+        }
+        else { CompositionTarget.Rendering += OnRender; _render = true; }
     }
 
     public static void Stop()
     {
         if (!_on) return;
-        CompositionTarget.Rendering -= OnRender;
+        StopDriver();
         _on = false;
         _last = 0;
     }
 
+    static void PostTick()
+    {
+        if (Interlocked.Exchange(ref _tickQueued, 1) == 1) return;
+        var d = _ui;
+        if (d == null) { _tickQueued = 0; return; }
+        try { d.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render, new Action(() => { _tickQueued = 0; OnRender(null, EventArgs.Empty); })); }
+        catch { _tickQueued = 0; }
+    }
+
     static void OnRender(object? sender, EventArgs e)
     {
+        // Tique que já estava na fila do dispatcher quando o laço parou (Stop/Pause): com _last zerado, o dt cairia
+        // no teto de 0,25 s e avançaria as molas de um quarto de segundo de uma vez.
+        if (!_on) return;
         // Um SetWindowPos/UpdateLayout DENTRO de um passo (o canvas que encolhe quando o recolhimento assenta)
         // faz o WPF processar o WM_SIZE na hora e voltar aqui pelo MediaContext.Resize: o segundo passo limpava
         // o Buffer no meio da enumeração do primeiro ("Collection was modified"). Um passo por quadro, sempre.
@@ -96,11 +155,12 @@ public static class MotionHost
             bool any = false;
             foreach (var s in Buffer)
             {
-                if (!Sinks.Contains(s)) continue;          // foi detachado no meio do quadro
+                if (!Set.Contains(s)) continue;          // foi detachado no meio do quadro
                 if (s.Step(dt)) any = true;
-                else Sinks.Remove(s);
+                else Drop(s);
             }
             if (!any || Sinks.Count == 0) Stop();
+            else if ((_fast == 0) != _slow) Kick();      // o último consumidor rápido saiu (ou entrou um): troca de relógio
             MotionStats.SampleWork((Stopwatch.GetTimestamp() - work0) / (double)Stopwatch.Frequency);
         }
         finally { _stepping = false; }

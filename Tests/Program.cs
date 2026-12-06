@@ -54,6 +54,7 @@ static class Program
         OrderingTests();
         HomeSectionTests();
         WeatherTests();
+        GlassBlurTests();
         Console.WriteLine($"\n{_pass} passaram, {_fail} falharam");
         return _fail == 0 ? 0 : 1;
     }
@@ -861,5 +862,47 @@ static class Program
         Check("notch acima do topo não desce", TzIsland.Placement.NotchTopSnap(0, -5, 12) == 0);
         Check("segundo monitor usa o topo dele", TzIsland.Placement.NotchTopSnap(-1080, -1078, 12) == -2);
         Check("sem folga, nada cola", TzIsland.Placement.NotchTopSnap(0, 1, 0) == 0);
+    }
+
+    static void GlassBlurTests()
+    {
+        Console.WriteLine("desfoque do vidro");
+        const int w = 64, h = 32, stride = w * 4;
+        var px = new byte[stride * h];
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                byte v = x < w / 2 ? (byte)0 : (byte)255;
+                int i = y * stride + x * 4;
+                px[i] = px[i + 1] = px[i + 2] = v; px[i + 3] = 255;
+            }
+        var src = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgr32, null, px, stride);
+        src.Freeze();
+
+        var outBmp = TzIsland.GlassBlur.BoxBlur(src, 12, h);
+        Check("tamanho preservado", outBmp.PixelWidth == w && outBmp.PixelHeight == h, $"{outBmp.PixelWidth}x{outBmp.PixelHeight}");
+        var o = new byte[stride * h];
+        outBmp.CopyPixels(o, stride, 0);
+        int mid = o[(h / 2) * stride + (w / 2) * 4];
+        Check("borda vira cinza médio", mid >= 90 && mid <= 165, $"valor {mid}");
+        int far0 = o[(h / 2) * stride];
+        int farN = o[(h / 2) * stride + (w - 1) * 4];
+        Check("preto longe da borda intacto", Math.Abs(far0 - 0) <= 3, $"valor {far0}");
+        Check("branco longe da borda intacto", Math.Abs(farN - 255) <= 3, $"valor {farN}");
+        bool mono = true;
+        for (int x = 1; x < w; x++) if (o[(h / 2) * stride + x * 4] < o[(h / 2) * stride + (x - 1) * 4]) mono = false;
+        Check("transição monotônica", mono);
+
+        // Custo real do fundo (900x560, o tamanho de uma captura em meia resolução): só informativo.
+        const int bw = 900, bh = 560, bstride = bw * 4;
+        var big = new byte[bstride * bh];
+        for (int i = 0; i < big.Length; i++) big[i] = (byte)(i % 251);
+        var bigSrc = BitmapSource.Create(bw, bh, 96, 96, PixelFormats.Bgr32, null, big, bstride);
+        bigSrc.Freeze();
+        TzIsland.GlassBlur.BoxBlur(bigSrc, 60, bh);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        TzIsland.GlassBlur.BoxBlur(bigSrc, 60, bh);
+        sw.Stop();
+        Console.WriteLine($"  info desfoque 900x560: {sw.Elapsed.TotalMilliseconds:0.0} ms");
     }
 }

@@ -220,6 +220,19 @@ public partial class App : Application
     /// <summary>Rodadas por medição: a mediana é o que compara versões; uma leitura isolada varia ~10 ms.</summary>
     const int BenchRounds = 3;
 
+    /// <summary>Tema pedido na linha de comando (<c>--look liquid|dark|solid</c>); nada é gravado nos ajustes.</summary>
+    static IslandLook? LookOf(string[] args)
+    {
+        int i = Array.IndexOf(args, "--look");
+        if (i < 0 || i + 1 >= args.Length) return null;
+        return args[i + 1].ToLowerInvariant() switch
+        {
+            "liquid" => IslandLook.LiquidGlass,
+            "dark" => IslandLook.DarkGlass,
+            _ => IslandLook.SolidBlack
+        };
+    }
+
     /// <summary>
     /// Tamanho da medição: `--bench 10 --expanded --size max` (900×520), `--size min` (460×240) ou `--size 820x400`.
     /// Mexe só na cópia em memória dos ajustes — uma medição não pode sobrescrever o layout do usuário. Como roda
@@ -228,6 +241,9 @@ public partial class App : Application
     void ApplyBenchSize(string[] args)
     {
         if (_bench == 0) return;
+        // O tema também entra na medição: com o salvo (preto sólido) a captura do vidro — o trabalho caro da
+        // abertura — nunca roda, e o --bench não mede o que se quer comparar.
+        if (LookOf(args) is { } look) Settings.Current.Look = look;
         int i = Array.IndexOf(args, "--size");
         if (i < 0 || i + 1 >= args.Length) return;
         string v = args[i + 1].Trim().ToLowerInvariant();
@@ -261,14 +277,7 @@ public partial class App : Application
         if (si >= 0 && si + 1 < args.Length)
             Settings.Current.Style = args[si + 1].Equals("floating", StringComparison.OrdinalIgnoreCase) ? IslandStyle.Floating : IslandStyle.Classic;
         // --look: dá para fotografar cada tema sem depender do que está salvo (nada é gravado no settings.json).
-        int li = Array.IndexOf(args, "--look");
-        if (li >= 0 && li + 1 < args.Length)
-            Settings.Current.Look = args[li + 1].ToLowerInvariant() switch
-            {
-                "liquid" => IslandLook.LiquidGlass,
-                "dark" => IslandLook.DarkGlass,
-                _ => IslandLook.SolidBlack
-            };
+        if (LookOf(args) is { } look) Settings.Current.Look = look;
 
         // --settings: fotografa a janela de Configurações (útil para conferir abas novas).
         if (args.Contains("--settings"))

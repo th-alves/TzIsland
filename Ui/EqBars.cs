@@ -33,11 +33,16 @@ public sealed class EqBars : FrameworkElement, IFrameSink
 
     double _acc;
 
+    /// <summary>30 fps: com só consumidores assim, o MotionHost deixa o vsync e usa um timer (ver IFrameSink.MinInterval).</summary>
+    public double MinInterval => 1.0 / 30;
+
     public bool Step(double dt)
     {
         // 30 fps bastam para barrinhas de 3 px: metade dos quadros, metade do custo em repouso.
+        // O limiar fica abaixo de 1/30 porque o timer do modo lento dispara com ~31–34 ms de jitter: com 1/30 exato
+        // um tique de 31 ms seria pulado e o espectro cairia para 15 fps.
         _acc += dt;
-        if (_acc < 1.0 / 30) return _running;
+        if (_acc < 0.028) return _running;
         dt = _acc;
         _acc = 0;
         long now = Stopwatch.GetTimestamp();

@@ -138,8 +138,9 @@ public static class NotchGeo
     /// Silhueta de notch para o modo Clássico: topo reto colado na borda da tela, "ombros" côncavos de raio r
     /// (a curva que faz a ilha parecer extensão da tela) e base arredondada de raio rb.
     /// Devolve o contorno fechado (para recorte/preenchimento) e uma linha aberta só com as laterais e a base (para a borda).
+    /// <paramref name="x"/> desloca a silhueta: a ilha pode estar medida num canvas mais largo que a forma desenhada.
     /// </summary>
-    public static (Geometry fill, Geometry line) Make(double w, double h, double r, double rb)
+    public static (Geometry fill, Geometry line) Make(double w, double h, double r, double rb, double x = 0)
     {
         // Math.Clamp com máximo negativo lança: durante um overshoot de mola a forma pode chegar degenerada.
         r = Math.Clamp(r, 0, Math.Max(0, Math.Min(w / 4, h / 2)));
@@ -149,32 +150,103 @@ public static class NotchGeo
         var fill = new StreamGeometry();
         using (var c = fill.Open())
         {
-            c.BeginFigure(new Point(0, 0), true, true);
-            c.LineTo(new Point(w, 0), true, false);
-            if (r > 0) c.ArcTo(new Point(w - r, r), sz, 0, false, SweepDirection.Counterclockwise, true, false);
-            c.LineTo(new Point(w - r, h - rb), true, false);
-            if (rb > 0) c.ArcTo(new Point(w - r - rb, h), sb, 0, false, SweepDirection.Clockwise, true, false);
-            c.LineTo(new Point(r + rb, h), true, false);
-            if (rb > 0) c.ArcTo(new Point(r, h - rb), sb, 0, false, SweepDirection.Clockwise, true, false);
-            c.LineTo(new Point(r, r), true, false);
-            if (r > 0) c.ArcTo(new Point(0, 0), sz, 0, false, SweepDirection.Counterclockwise, true, false);
+            c.BeginFigure(new Point(x, 0), true, true);
+            c.LineTo(new Point(x + w, 0), true, false);
+            if (r > 0) c.ArcTo(new Point(x + w - r, r), sz, 0, false, SweepDirection.Counterclockwise, true, false);
+            c.LineTo(new Point(x + w - r, h - rb), true, false);
+            if (rb > 0) c.ArcTo(new Point(x + w - r - rb, h), sb, 0, false, SweepDirection.Clockwise, true, false);
+            c.LineTo(new Point(x + r + rb, h), true, false);
+            if (rb > 0) c.ArcTo(new Point(x + r, h - rb), sb, 0, false, SweepDirection.Clockwise, true, false);
+            c.LineTo(new Point(x + r, r), true, false);
+            if (r > 0) c.ArcTo(new Point(x, 0), sz, 0, false, SweepDirection.Counterclockwise, true, false);
         }
         fill.Freeze();
 
         var line = new StreamGeometry();
         using (var c = line.Open())
         {
-            c.BeginFigure(new Point(0, 0), false, false);
-            if (r > 0) c.ArcTo(new Point(r, r), sz, 0, false, SweepDirection.Clockwise, true, false);
-            c.LineTo(new Point(r, h - rb), true, false);
-            if (rb > 0) c.ArcTo(new Point(r + rb, h), sb, 0, false, SweepDirection.Counterclockwise, true, false);
-            c.LineTo(new Point(w - r - rb, h), true, false);
-            if (rb > 0) c.ArcTo(new Point(w - r, h - rb), sb, 0, false, SweepDirection.Counterclockwise, true, false);
-            c.LineTo(new Point(w - r, r), true, false);
-            if (r > 0) c.ArcTo(new Point(w, 0), sz, 0, false, SweepDirection.Clockwise, true, false);
+            c.BeginFigure(new Point(x, 0), false, false);
+            if (r > 0) c.ArcTo(new Point(x + r, r), sz, 0, false, SweepDirection.Clockwise, true, false);
+            c.LineTo(new Point(x + r, h - rb), true, false);
+            if (rb > 0) c.ArcTo(new Point(x + r + rb, h), sb, 0, false, SweepDirection.Counterclockwise, true, false);
+            c.LineTo(new Point(x + w - r - rb, h), true, false);
+            if (rb > 0) c.ArcTo(new Point(x + w - r, h - rb), sb, 0, false, SweepDirection.Counterclockwise, true, false);
+            c.LineTo(new Point(x + w - r, r), true, false);
+            if (r > 0) c.ArcTo(new Point(x + w, 0), sz, 0, false, SweepDirection.Clockwise, true, false);
         }
         line.Freeze();
         return (fill, line);
+    }
+}
+
+/// <summary>
+/// A mesma silhueta de <see cref="NotchGeo.Make"/>, mas em geometria MUTÁVEL: a estrutura das figuras é criada uma vez
+/// e cada quadro só reescreve os pontos. Antes o morph do Clássico criava e congelava duas StreamGeometry por quadro
+/// (com os arcos retesselados) — o Flutuante já reaproveitava o RectangleGeometry.
+/// Raio zero vira arco de comprimento zero (o mesmo ponto de início e fim), para a estrutura nunca mudar.
+/// </summary>
+public sealed class NotchPath
+{
+    readonly PathFigure _fillFig = new() { IsClosed = true, IsFilled = true };
+    readonly PathFigure _lineFig = new() { IsClosed = false, IsFilled = false };
+    readonly ArcSegment _f1, _f2, _f3, _f4, _l1, _l2, _l3, _l4;
+    readonly LineSegment _fl1, _fl2, _fl3, _fl4, _ll1, _ll2, _ll3;
+
+    public PathGeometry Fill { get; } = new();
+    public PathGeometry Line { get; } = new();
+
+    public NotchPath()
+    {
+        _fl1 = new LineSegment(new Point(), true); _f1 = new ArcSegment(new Point(), new Size(1, 1), 0, false, SweepDirection.Counterclockwise, true);
+        _fl2 = new LineSegment(new Point(), true); _f2 = new ArcSegment(new Point(), new Size(1, 1), 0, false, SweepDirection.Clockwise, true);
+        _fl3 = new LineSegment(new Point(), true); _f3 = new ArcSegment(new Point(), new Size(1, 1), 0, false, SweepDirection.Clockwise, true);
+        _fl4 = new LineSegment(new Point(), true); _f4 = new ArcSegment(new Point(), new Size(1, 1), 0, false, SweepDirection.Counterclockwise, true);
+        _fillFig.Segments.Add(_fl1); _fillFig.Segments.Add(_f1); _fillFig.Segments.Add(_fl2); _fillFig.Segments.Add(_f2);
+        _fillFig.Segments.Add(_fl3); _fillFig.Segments.Add(_f3); _fillFig.Segments.Add(_fl4); _fillFig.Segments.Add(_f4);
+        Fill.Figures.Add(_fillFig);
+
+        _l1 = new ArcSegment(new Point(), new Size(1, 1), 0, false, SweepDirection.Clockwise, true);
+        _ll1 = new LineSegment(new Point(), true); _l2 = new ArcSegment(new Point(), new Size(1, 1), 0, false, SweepDirection.Counterclockwise, true);
+        _ll2 = new LineSegment(new Point(), true); _l3 = new ArcSegment(new Point(), new Size(1, 1), 0, false, SweepDirection.Counterclockwise, true);
+        _ll3 = new LineSegment(new Point(), true); _l4 = new ArcSegment(new Point(), new Size(1, 1), 0, false, SweepDirection.Clockwise, true);
+        _lineFig.Segments.Add(_l1); _lineFig.Segments.Add(_ll1); _lineFig.Segments.Add(_l2); _lineFig.Segments.Add(_ll2);
+        _lineFig.Segments.Add(_l3); _lineFig.Segments.Add(_ll3); _lineFig.Segments.Add(_l4);
+        Line.Figures.Add(_lineFig);
+    }
+
+    public void Update(double w, double h, double r, double rb, double x = 0)
+    {
+        r = Math.Clamp(r, 0, Math.Max(0, Math.Min(w / 4, h / 2)));
+        rb = Math.Clamp(rb, 0, Math.Max(0, Math.Min((w - 2 * r) / 2, h - r)));
+        var sz = new Size(Math.Max(0.01, r), Math.Max(0.01, r));
+        var sb = new Size(Math.Max(0.01, rb), Math.Max(0.01, rb));
+
+        _fillFig.StartPoint = new Point(x, 0);
+        _fl1.Point = new Point(x + w, 0);
+        _f1.Point = r > 0 ? new Point(x + w - r, r) : new Point(x + w, 0);
+        _f1.Size = sz;
+        _fl2.Point = new Point(x + w - r, h - rb);
+        _f2.Point = rb > 0 ? new Point(x + w - r - rb, h) : new Point(x + w - r, h);
+        _f2.Size = sb;
+        _fl3.Point = new Point(x + r + rb, h);
+        _f3.Point = rb > 0 ? new Point(x + r, h - rb) : new Point(x + r, h);
+        _f3.Size = sb;
+        _fl4.Point = new Point(x + r, r);
+        _f4.Point = r > 0 ? new Point(x, 0) : new Point(x + r, 0);
+        _f4.Size = sz;
+
+        _lineFig.StartPoint = new Point(x, 0);
+        _l1.Point = r > 0 ? new Point(x + r, r) : new Point(x, 0);
+        _l1.Size = sz;
+        _ll1.Point = new Point(x + r, h - rb);
+        _l2.Point = rb > 0 ? new Point(x + r + rb, h) : new Point(x + r, h);
+        _l2.Size = sb;
+        _ll2.Point = new Point(x + w - r - rb, h);
+        _l3.Point = rb > 0 ? new Point(x + w - r, h - rb) : new Point(x + w - r, h);
+        _l3.Size = sb;
+        _ll3.Point = new Point(x + w - r, r);
+        _l4.Point = r > 0 ? new Point(x + w, 0) : new Point(x + w - r, 0);
+        _l4.Size = sz;
     }
 }
 
