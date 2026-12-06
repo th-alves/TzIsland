@@ -204,17 +204,75 @@ public sealed class BrightnessService
 
     public void SetBrightness(DisplayDevice d, uint v)
     {
+        // O slider dispara a cada movimento: um worker único envia o ÚLTIMO valor pedido, com 90 ms entre gravações.
+        // Antes cada gravação criava um ManagementObjectSearcher e o throttle descartava o valor final — soltar o
+        // slider dentro da janela deixava a tela num brilho que não era o do controle.
+        d.Cur = v;
+        Volatile.Write(ref _pending, new Pending(d, v));
+        // Troca atômica do trabalho: só existe um worker, e quem chega depois de ele decidir sair assume no finally.
+        if (Interlocked.CompareExchange(ref _pumping, 1, 0) == 0) _ = Task.Run(PumpBrightness);
+    }
+
+    sealed record Pending(DisplayDevice D, uint V);
+
+    Pending? _pending;
+    int _pumping;                      // 1 = worker ativo (só via Interlocked)
+
+    async Task PumpBrightness()
+    {
+        try
+        {
+            // Exchange em vez de ler e depois zerar: ler e zerar podia apagar um valor que chegou no meio.
+            while (Interlocked.Exchange(ref _pending, null) is { } p)
+            {
+                Write(p.D, p.V);
+                await Task.Delay(90);
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _pumping, 0);
+            // Último valor pedido entre o Exchange e a saída não pode ficar parado até o próximo clique.
+            if (Volatile.Read(ref _pending) != null && Interlocked.CompareExchange(ref _pumping, 1, 0) == 0)
+                _ = Task.Run(PumpBrightness);
+        }
+    }
+
+    void Write(DisplayDevice d, uint v)
+    {
         try
         {
             if (d.IsInternal)
             {
-                using var s = new ManagementObjectSearcher(@"root\WMI", "SELECT * FROM WmiMonitorBrightnessMethods");
-                foreach (ManagementObject o in s.Get()) o.InvokeMethod("WmiSetBrightness", new object[] { (uint)1, (byte)v });
+                // Os objetos WMI são caros de montar (searcher + enumeração): ficam guardados e são só invocados.
+                // A lista (e não o primeiro) porque cada painel interno tem o seu, e antes todos eram ajustados.
+                if (!_wmiTried) { _wmiTried = true; _wmi = FindWmiMethods(); }
+                if (_wmi != null) foreach (var o in _wmi) o.InvokeMethod("WmiSetBrightness", new object[] { (uint)1, (byte)v });
             }
             else Native.SetMonitorBrightness(d.Handle, v);
-            d.Cur = v;
+        }
+        catch (Exception e)
+        {
+            Log.Write(e);
+            // O objeto WMI pode ficar velho (troca de driver/monitor): sem descartar, o brilho interno ficaria
+            // travado até reiniciar. A próxima gravação monta outro.
+            _wmi = null; _wmiTried = false;
+        }
+    }
+
+    List<ManagementObject>? _wmi;
+    bool _wmiTried;
+
+    static List<ManagementObject>? FindWmiMethods()
+    {
+        var list = new List<ManagementObject>();
+        try
+        {
+            using var s = new ManagementObjectSearcher(@"root\WMI", "SELECT * FROM WmiMonitorBrightnessMethods");
+            foreach (ManagementObject o in s.Get()) list.Add(o);
         }
         catch (Exception e) { Log.Write(e); }
+        return list.Count > 0 ? list : null;
     }
 
     public void SetContrast(DisplayDevice d, uint v)
