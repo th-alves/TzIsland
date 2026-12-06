@@ -17,8 +17,13 @@ public sealed class CameraService
     MediaCapture? _cap;
     MediaFrameReader? _reader;
     bool _pending;
+    string? _deviceId;
     public bool IsOn { get; private set; }
     public WriteableBitmap? Frame { get; private set; }
+    /// <summary>Formatos de prévia que o dispositivo oferece (resolução × taxa), do maior para o menor.</summary>
+    public IReadOnlyList<CameraFormat> Formats { get; private set; } = Array.Empty<CameraFormat>();
+    /// <summary>Formato pedido; null = automático (o que o Windows escolher).</summary>
+    public CameraFormat? Format { get; private set; }
     public event Action? FrameUpdated;
     public event Action? StateChanged;
 
@@ -32,12 +37,20 @@ public sealed class CameraService
         catch (Exception e) { Log.Write(e); return new(); }
     }
 
+    /// <summary>Um formato de prévia da câmera (o que o Windows oferece em MediaStreamProperties).</summary>
+    public readonly record struct CameraFormat(uint Width, uint Height, double Fps)
+    {
+        public string Label => Fps > 0 ? $"{Width}×{Height} · {Fps:0} fps" : $"{Width}×{Height}";
+        public override string ToString() => Label;
+    }
+
     /// <returns>null se abriu; senão a mensagem de erro para exibir.</returns>
     public async Task<string?> StartAsync(string? deviceId)
     {
         if (IsOn) return null;
         try
         {
+            _deviceId = deviceId;
             _cap = new MediaCapture();
             var cfg = new MediaCaptureInitializationSettings
             {
@@ -47,6 +60,9 @@ public sealed class CameraService
             };
             if (!string.IsNullOrEmpty(deviceId)) cfg.VideoDeviceId = deviceId;
             await _cap.InitializeAsync(cfg);
+            LoadFormats();
+            // A escolha de resolução/FPS vale antes de o leitor ser criado: o leitor nasce no formato atual.
+            if (Format is { } want) await ApplyFormatCoreAsync(want);
             var src = _cap.FrameSources.Values.FirstOrDefault(s => s.Info.SourceKind == MediaFrameSourceKind.Color)
                       ?? throw new InvalidOperationException("A câmera não oferece vídeo em cores.");
             _reader = await _cap.CreateFrameReaderAsync(src, MediaEncodingSubtypes.Bgra8);
@@ -68,6 +84,58 @@ public sealed class CameraService
             await StopAsync();
             return e.Message;
         }
+    }
+
+    void LoadFormats()
+    {
+        try
+        {
+            Formats = _cap == null
+                ? Array.Empty<CameraFormat>()
+                : _cap.VideoDeviceController.GetAvailableMediaStreamProperties(MediaStreamType.VideoPreview)
+                    .OfType<VideoEncodingProperties>()
+                    .Where(p => p.Width > 0 && p.Height > 0)
+                    .Select(p => new CameraFormat(p.Width, p.Height,
+                        p.FrameRate.Denominator > 0 ? Math.Round(p.FrameRate.Numerator / (double)p.FrameRate.Denominator) : 0))
+                    .Distinct()
+                    .OrderByDescending(f => (long)f.Width * f.Height)
+                    .ThenByDescending(f => f.Fps)
+                    .ToList();
+        }
+        catch (Exception e) { Log.Write(e); Formats = Array.Empty<CameraFormat>(); }
+    }
+
+    async Task ApplyFormatCoreAsync(CameraFormat f)
+    {
+        if (_cap == null) return;
+        try
+        {
+            var props = _cap.VideoDeviceController.GetAvailableMediaStreamProperties(MediaStreamType.VideoPreview)
+                .OfType<VideoEncodingProperties>()
+                .FirstOrDefault(p => p.Width == f.Width && p.Height == f.Height &&
+                    (f.Fps <= 0 || p.FrameRate.Denominator == 0 ||
+                     Math.Abs(p.FrameRate.Numerator / (double)p.FrameRate.Denominator - f.Fps) < 1.5));
+            if (props != null) await _cap.VideoDeviceController.SetMediaStreamPropertiesAsync(MediaStreamType.VideoPreview, props);
+        }
+        catch (Exception e) { Log.Write(e); }
+    }
+
+    /// <summary>Troca resolução/FPS: a câmera é reaberta para o leitor nascer no formato escolhido.</summary>
+    public async Task<string?> SetFormatAsync(CameraFormat? format)
+    {
+        Format = format;
+        if (!IsOn) return null;
+        string? id = _deviceId;
+        await StopAsync();
+        Frame = null;
+        return await StartAsync(id);
+    }
+
+    /// <summary>Harness (--fixture): injeta um quadro sintético sem webcam. Não é usado pelo app.</summary>
+    public void FixtureFrame(BitmapSource? frame)
+    {
+        Frame = frame as WriteableBitmap;
+        FrameUpdated?.Invoke();
     }
 
     void OnFrame(MediaFrameReader r, MediaFrameArrivedEventArgs a)
@@ -117,6 +185,7 @@ public sealed class CameraService
         }
         catch (Exception e) { Log.Write(e); }
         _reader = null; _cap = null; IsOn = false; Frame = null;
+        Formats = Array.Empty<CameraFormat>();
         StateChanged?.Invoke();
     }
 }

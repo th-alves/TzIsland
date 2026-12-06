@@ -45,6 +45,10 @@ public class AppSettings
     /// <summary>Discreto / Natural / Expressivo — escala amplitude, defasagem e firmeza das molas.</summary>
     public MotionIntensity MotionIntensity { get; set; } = MotionIntensity.Natural;
     public bool MediaBlurBackground { get; set; } = true;
+    /// <summary>Mídia: mostra a capa inteira (Uniform) em vez de preencher a coluna cortando retrato/ultrawide.</summary>
+    public bool CoverContain { get; set; }
+    /// <summary>Espelho: inverte a imagem na horizontal (padrão, como um espelho de verdade).</summary>
+    public bool MirrorFlip { get; set; } = true;
 
     // Posição
     public IslandAnchor Anchor { get; set; } = IslandAnchor.TopCenter;

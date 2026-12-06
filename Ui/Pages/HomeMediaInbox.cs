@@ -302,6 +302,8 @@ public sealed class HomePage : PageBase, ICardPage
 public sealed class MediaPage : PageBase
 {
     readonly Image _cover = new() { Stretch = Stretch.UniformToFill };
+    // Nome para o leitor de tela: a capa da faixa é informação, não decoração.
+    static readonly string CoverName = "Capa do álbum";
     public override FrameworkElement? Hero => _coverHost;   // recebe o portador que vem do LED/ícone recolhido
     readonly Grid _coverHost = new();
     // Caixa da capa: a ALTURA acompanha a proporção da arte (ver OnMedia) para a imagem preencher sem faixa nem corte.
@@ -357,6 +359,8 @@ public sealed class MediaPage : PageBase
             Width = 176, Height = 176, CornerRadius = new CornerRadius(20), Background = K.CardStrong, Child = _coverHost,
             BorderBrush = K.Stroke, BorderThickness = new Thickness(1)   // com Height sempre definida, o Stretch já a centraliza
         };
+        System.Windows.Automation.AutomationProperties.SetName(_cover, CoverName);
+        System.Windows.Automation.AutomationProperties.SetHelpText(_prog, "Progresso da música (somente leitura)");
         K.RoundClip(_coverBox, 19);
         _coverHost.Children.Add(_coverIcon); _coverHost.Children.Add(_cover);     // sem capa (ex.: alguns vídeos no navegador) fica o ícone
         g.Children.Add(_coverBox);
@@ -507,8 +511,10 @@ public sealed class MediaPage : PageBase
         // A capa de vídeo é 16:9 (é a proporção dela que faz IsVideo virar true): em vez de cortar as laterais ou
         // deixar faixa no quadrado, a ALTURA da caixa segue a proporção da arte. Limitada ao que a página mostra de
         // fato — 176 (arte quadrada, ou sem capa) a 99 (16:9) —, para uma capa retrato não crescer sobre o cartão.
+        // "Caber inteira" (Settings > Mídia) mantém a caixa quadrada e mostra a arte toda, com faixa em vez de corte.
         double ar = m.Cover is { PixelHeight: > 0 } cv ? cv.PixelWidth / (double)cv.PixelHeight : 1;
-        _coverBox.Height = Math.Round(Math.Clamp(176 / ar, 99, 176));
+        if (Settings.Current.CoverContain) { _coverBox.Height = 176; _cover.Stretch = Stretch.Uniform; }
+        else { _coverBox.Height = MediaFit.CoverHeight(176, ar, 1, 99, 176); _cover.Stretch = Stretch.UniformToFill; }
         _cover.Source = m.Cover;
         _coverIcon.Child = Ico.Make(m.IsVideo ? "video" : "music", 44, K.Muted, 1.2);
         _bg.Source = Settings.Current.MediaBlurBackground ? m.Cover : null;

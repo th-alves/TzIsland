@@ -576,6 +576,7 @@ public sealed class SettingsWindow : Window
         Btn(p, "Pré-visualizar animação", () => Settings.RequestPreview());
         Check(p, "Sombra externa (halo em volta da ilha)", () => S.WindowShadow, v => S.WindowShadow = v);
         Check(p, "Desfoque de fundo com a arte do álbum", () => S.MediaBlurBackground, v => S.MediaBlurBackground = v);
+        Check(p, "Capa inteira na tela de Mídia (sem corte; retrato/ultrawide ficam com faixa)", () => S.CoverContain, v => S.CoverContain = v);
         Check(p, "Cor dinâmica da capa (espectro e barra de progresso)", () => S.DynamicCoverColor, v => S.DynamicCoverColor = v);
 
         Section(p, "Sons");

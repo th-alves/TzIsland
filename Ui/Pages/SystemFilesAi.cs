@@ -547,12 +547,12 @@ public sealed class MirrorPage : PageBase
 {
     // A MOLDURA tem a proporção do quadro da câmera (ver Fit): preencher a célula do painel cortava a cena nas
     // laterais e ajustar pela imagem deixava faixa. Com a moldura na proporção certa, a imagem preenche sem sobra.
-    readonly Image _view = new() { Stretch = Stretch.UniformToFill, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform(-1, 1) };
+    readonly Image _view = new() { Stretch = Stretch.UniformToFill, RenderTransformOrigin = new Point(0.5, 0.5) };
     readonly Grid _stage = new();                                   // área disponível para a moldura
     readonly Border _frame;
     double _ar = 16.0 / 9;                                          // proporção do quadro, até a câmera dizer a dela
     readonly TextBlock _status = K.T("Câmera inativa", 12, K.Dim), _cam = K.T("", 12, K.Fg, true), _err = K.T("", 11, K.Red);
-    readonly Button _toggle;
+    readonly Button _toggle, _quality;
     List<(string Id, string Name)> _cams = new();
     int _idx;
     bool _busy;
@@ -560,6 +560,14 @@ public sealed class MirrorPage : PageBase
     public MirrorPage()
     {
         var g = K.Cols("*", "230");
+        ApplyFlip();
+        System.Windows.Automation.AutomationProperties.SetName(_view, "Imagem da câmera");
+        System.Windows.Automation.AutomationProperties.SetName(_stage, "Prévia da câmera");
+        System.Windows.Automation.AutomationProperties.SetName(_cam, "Câmera selecionada");
+        System.Windows.Automation.AutomationProperties.SetLiveSetting(_status, System.Windows.Automation.AutomationLiveSetting.Polite);
+        _view.Cursor = Cursors.Hand; _view.ToolTip = "Clique para ver em tela cheia (Esc fecha)";
+        // Tela cheia com um clique: a prévia minúscula não serve para conferir enquadramento.
+        _view.MouseLeftButtonDown += (_, e) => { e.Handled = true; OpenFullscreen(); };
         var mirrorInner = K.RoundClip(new Grid { Children = { _view, _status } }, 15);
         _frame = new Border
         {
@@ -575,13 +583,18 @@ public sealed class MirrorPage : PageBase
 
         var s = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         s.Children.Add(FK.Header("\uE722", "ESPELHO DE CÂMERA"));
-        var nav = K.Cols("auto", "*", "auto"); nav.Margin = new Thickness(0, 8, 0, 8);
+        var nav = K.Cols("auto", "*", "auto", "auto"); nav.Margin = new Thickness(0, 8, 0, 8);
         nav.Children.Add(K.IconBtn("\uE76B", "Câmera anterior", () => Cycle(-1), 12, 28, 28));
         _cam.TextAlignment = TextAlignment.Center; nav.Children.Add(_cam.At(col: 1).Vc());
         nav.Children.Add(K.IconBtn("\uE76C", "Próxima câmera", () => Cycle(1), 12, 28, 28).At(col: 2));
+        nav.Children.Add(K.IconBtn("\uE8AB", "Espelhar imagem", () => { Settings.Current.MirrorFlip = !Settings.Current.MirrorFlip; Settings.Apply(); ApplyFlip(); }, 12, 28, 28).At(col: 3));
         s.Children.Add(nav);
         _toggle = K.TextBtn("Ativar câmera", () => _ = ToggleAsync(), true);
         s.Children.Add(_toggle);
+        _quality = K.TextBtn("Resolução: automática", () => _ = CycleQualityAsync());
+        _quality.Margin = new Thickness(0, 6, 0, 0);
+        System.Windows.Automation.AutomationProperties.SetName(_quality, "Escolher resolução e taxa de quadros");
+        s.Children.Add(_quality);
         _err.TextWrapping = TextWrapping.Wrap; s.Children.Add(_err.M(0, 8, 0, 0));
         var priv = K.T("A câmera é liberada imediatamente ao sair desta tela. Nenhum dado é salvo.", 10, K.Faint);
         priv.TextWrapping = TextWrapping.Wrap; s.Children.Add(priv.M(0, 10, 0, 0));
@@ -610,31 +623,77 @@ public sealed class MirrorPage : PageBase
         _view.Source = Svc.Camera.Frame;
         if (Svc.Camera.Frame is { PixelHeight: > 0 } f)
         {
-            double ar = f.PixelWidth / (double)f.PixelHeight;
+            double ar = MediaFit.Aspect(f.PixelWidth, f.PixelHeight);
             if (Math.Abs(ar - _ar) > 0.01) { _ar = ar; Fit(); }
         }
     }
 
+    void ApplyFlip() => _view.RenderTransform = new ScaleTransform(Settings.Current.MirrorFlip ? -1 : 1, 1);
+
     /// <summary>Maior retângulo com a proporção do quadro que cabe na área do painel: sem corte e sem faixa.</summary>
     void Fit()
     {
-        double w = _stage.ActualWidth, h = _stage.ActualHeight;
+        var (w, h) = MediaFit.FrameIn(_stage.ActualWidth, _stage.ActualHeight, _ar);
         if (w <= 1 || h <= 1) return;
-        if (w / h > _ar) w = h * _ar; else h = w / _ar;
         _frame.Width = w; _frame.Height = h;      // sem arredondar: a proporção fica exata e a imagem não sofre nem 1 px de corte
+    }
+
+    /// <summary>Resolução/FPS: cicla pelos formatos que o próprio dispositivo informa (automático primeiro).</summary>
+    async Task CycleQualityAsync()
+    {
+        var list = Svc.Camera.Formats;
+        // Opções: automático (null) e cada formato do dispositivo. Anda uma por clique e volta ao começo.
+        int count = list.Count + 1;
+        int at = 0;
+        if (Svc.Camera.Format is { } cur)
+            for (int i = 0; i < list.Count; i++) if (list[i] == cur) { at = i + 1; break; }
+        int next = (at + 1) % count;
+        await Svc.Camera.SetFormatAsync(next == 0 ? null : list[next - 1]);
+        SyncQuality();
+    }
+
+    void SyncQuality() => _quality.Content = K.T(
+        Svc.Camera.Format is { } f ? "Resolução: " + f.Label : "Resolução: automática", 11, K.Dim, true);
+
+    void OpenFullscreen()
+    {
+        if (!Svc.Camera.IsOn) return;
+        var img = new Image { Source = Svc.Camera.Frame, Stretch = Stretch.Uniform, RenderTransformOrigin = new Point(0.5, 0.5) };
+        void Update()
+        {
+            img.Source = null; img.Source = Svc.Camera.Frame;   // WriteableBitmap é o mesmo objeto: força o repaint
+            img.RenderTransform = new ScaleTransform(Settings.Current.MirrorFlip ? -1 : 1, 1);
+        }
+        Update();
+        var w = new Window
+        {
+            WindowStyle = WindowStyle.None, WindowState = WindowState.Maximized, ResizeMode = ResizeMode.NoResize,
+            Background = Brushes.Black, Content = img, Topmost = true, ShowInTaskbar = false
+        };
+        Svc.Camera.FrameUpdated += Update;
+        w.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Escape) w.Close(); };
+        w.Closed += (_, _) => Svc.Camera.FrameUpdated -= Update;
+        w.Show(); w.Activate();
+        System.Windows.Automation.AutomationProperties.SetName(w, "Espelho em tela cheia");
     }
 
     void OnState()
     {
         bool on = Svc.Camera.IsOn;
         _toggle.Content = K.T(on ? "Desativar câmera" : "Ativar câmera", 12, on ? K.Fg : K.Ink, true);
+        System.Windows.Automation.AutomationProperties.SetName(_toggle, on ? "Desativar câmera" : "Ativar câmera");
         _toggle.Background = on ? K.Red : K.White;
+        SyncQuality();
         _status.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
         if (!on) _view.Source = null;
         IslandWindow.Instance?.RefreshMini();
     }
 
-    void SyncCam() { _cam.Text = _cams.Count == 0 ? "Nenhum dispositivo encontrado" : _cams[_idx].Name; }
+    void SyncCam()
+    {
+        _cam.Text = _cams.Count == 0 ? "Nenhum dispositivo encontrado" : _cams[_idx].Name;
+        SyncQuality();
+    }
 
     async void Cycle(int d)
     {

@@ -384,6 +384,13 @@ public sealed class IslandWindow : Window
             SetState(St.Collapsed);
         };
         _previewT.Tick += (_, _) => { _previewT.Stop(); if (_st == St.Expanded && !CursorOnIsland()) Collapse(); };
+        // Vidro ao vivo: aberta, a foto é refeita a cada 500 ms (teto de frequência). Antes ela era só a foto do
+        // instante em que a ilha abriu: janela mexida atrás dela deixava o desfoque velho, um "adesivo".
+        _glassLive.Tick += (_, _) =>
+        {
+            if (_st != St.Expanded || _phase != Phase.Settled || !IsVisible) { _glassLive.Stop(); return; }
+            CaptureBackdrop();   // já se recusa a rodar em paralelo e a repetir sem vidro
+        };
         _hudT.Tick += (_, _) => { _hudT.Stop(); FadeHud(false); };
         Action onRefresh = () => Dispatcher.InvokeAsync(RefreshMini); _onRefresh = onRefresh;
         Svc.Downloads.Changed += onRefresh; Svc.Calendar.Changed += onRefresh; Hub.HeldChanged += onRefresh;
@@ -1037,6 +1044,23 @@ public sealed class IslandWindow : Window
             Log.Write(e);
             return new IslandHealth.Verdict(IslandHealth.Cause.None, "não foi possível conferir a ilha");
         }
+    }
+
+    /// <summary>
+    /// O sistema aceita excluir esta janela da captura (0x11)? É o que permite fotografar o fundo sem a própria
+    /// ilha entrar borrada na foto — e o que o --doctor precisa saber para explicar um vidro com "ilhas duplicadas".
+    /// Testa e reverte na hora.
+    /// </summary>
+    public string CaptureAffinity()
+    {
+        if (_hwnd == IntPtr.Zero) return "janela ainda não criada";
+        try
+        {
+            bool ok = Native.SetWindowDisplayAffinity(_hwnd, 0x11);
+            if (ok) Native.SetWindowDisplayAffinity(_hwnd, 0);
+            return ok ? "disponível (exclusão 0x11 aceita)" : "negada pelo sistema";
+        }
+        catch (Exception e) { Log.Write(e); return "erro: " + e.Message; }
     }
 
     /// <summary>Uma linha para o relatório: onde a ilha está, em que monitor e em que modo.</summary>
@@ -1942,7 +1966,8 @@ public sealed class IslandWindow : Window
         ResizeCanvas();          // expandir/balão precisam do canvas grande antes da foto
         // Abrir é a animação mais visível do app: a foto do vidro espera a forma assentar
         // (CaptureBackdropAfterSettle) em vez de copiar a tela e desfocar no meio do morph.
-        if (exp && prev != St.Expanded) CaptureBackdropAfterSettle();
+        if (exp && prev != St.Expanded) { CaptureBackdropAfterSettle(); _glassLive.Start(); }
+        if (!exp) _glassLive.Stop();
         // Recolhida também é vidro: sem uma foto nova, a pílula mostrava o conteúdo de quando ela abriu (o nome de um
         // app ao fundo ficava congelado atrás do vidro). A captura roda fora do caminho da animação.
         if (!exp && !RenderOnly) Dispatcher.InvokeAsync(CaptureBackdrop, DispatcherPriority.Background);
@@ -2410,6 +2435,8 @@ public sealed class IslandWindow : Window
 
     // ---------------- Real backdrop blur capture ----------------
     bool _capturing;
+    /// <summary>Recaptura periódica do vidro enquanto a ilha está aberta (2 Hz: ~4 ms de captura+desfoque cada).</summary>
+    readonly DispatcherTimer _glassLive = new() { Interval = TimeSpan.FromMilliseconds(500) };
     int _blurGen;     // geração do desfoque: um resultado atrasado de uma captura antiga é descartado
 
     /// <summary>
