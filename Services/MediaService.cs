@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Windows.Media;
 using Windows.Media.Control;
 using Windows.Storage.Streams;
@@ -12,6 +13,16 @@ public sealed class MediaService
     readonly List<GlobalSystemMediaTransportControlsSession> _attached = new();
     int _gen;   // geração do refresh: um pedido mais novo descarta o resultado atrasado do anterior
     DateTime _okAt;   // último refresh bem-sucedido: detecta SMTC travado
+    // Status "tocando" por sessão: GetPlaybackInfo() é uma chamada ao player e não pode ser repetida a cada Pick().
+    readonly Dictionary<GlobalSystemMediaTransportControlsSession, bool> _playing = new(RefSession.Instance);
+    bool _dirtyProps, _dirtyPlayback;   // o que mudou desde o último refresh (só na thread de UI)
+
+    sealed class RefSession : IEqualityComparer<GlobalSystemMediaTransportControlsSession>
+    {
+        public static readonly RefSession Instance = new();
+        public bool Equals(GlobalSystemMediaTransportControlsSession? a, GlobalSystemMediaTransportControlsSession? b) => ReferenceEquals(a, b);
+        public int GetHashCode(GlobalSystemMediaTransportControlsSession o) => RuntimeHelpers.GetHashCode(o);
+    }
 
     public string Title = "", Artist = "", Album = "", App = "";
     public BitmapImage? Cover;
@@ -76,8 +87,26 @@ public sealed class MediaService
                 foreach (var n in _mgr.GetSessions()) { n.MediaPropertiesChanged += OnProps; n.PlaybackInfoChanged += OnPlayback; _attached.Add(n); }
         }
         catch (Exception e) { Log.Write(e); }
+        _playing.Clear();
+        foreach (var n in _attached) _playing[n] = ReadPlaying(n);
+        _dirtyProps = _dirtyPlayback = false;
         _s = Pick();
         _ = RefreshAsync();
+    }
+
+    /// <summary>Lê o status "tocando" de uma sessão; falha de leitura conta como pausada.</summary>
+    static bool ReadPlaying(GlobalSystemMediaTransportControlsSession x)
+    {
+        try { return x.GetPlaybackInfo().PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing; }
+        catch { return false; }
+    }
+
+    bool IsPlaying(GlobalSystemMediaTransportControlsSession x)
+    {
+        if (_playing.TryGetValue(x, out bool p)) return p;
+        p = ReadPlaying(x);
+        _playing[x] = p;
+        return p;
     }
 
     GlobalSystemMediaTransportControlsSession? Pick()
@@ -86,7 +115,7 @@ public sealed class MediaService
         try { cur = _mgr?.GetCurrentSession(); } catch { }
         try
         {
-            var playing = _attached.Where(x => x.GetPlaybackInfo().PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing).ToList();
+            var playing = _attached.Where(IsPlaying).ToList();
             if (playing.Count > 0)
             {
                 var same = cur == null ? null : playing.FirstOrDefault(x => x.SourceAppUserModelId == cur.SourceAppUserModelId);
@@ -97,10 +126,82 @@ public sealed class MediaService
         return cur ?? _attached.FirstOrDefault();
     }
 
-    void OnProps(GlobalSystemMediaTransportControlsSession s, MediaPropertiesChangedEventArgs a) => _ = Ui.InvokeAsync(Reselect);
-    void OnPlayback(GlobalSystemMediaTransportControlsSession s, PlaybackInfoChangedEventArgs a) => _ = Ui.InvokeAsync(Reselect);
+    // Eventos do SMTC chegam em rajada (play, seek, troca de faixa disparam vários): agrupa em uma só atualização.
+    System.Windows.Threading.DispatcherTimer? _debT;
+    (string, string, string, string) _coverKey;   // (app, título, artista, álbum) da capa que está carregada
+    Color? _dom;                                   // cor dominante da capa carregada (calculada uma vez por capa)
+    (string, string, string, string, bool, bool, MediaPlaybackAutoRepeatMode, bool, bool, bool, bool, BitmapImage?, Color, bool)? _sig;
 
-    Task Reselect() { _s = Pick(); return RefreshAsync(); }
+    void Debounce()
+    {
+        _debT ??= MakeDebounce();
+        if (!_debT.IsEnabled) _debT.Start();
+    }
+
+    System.Windows.Threading.DispatcherTimer MakeDebounce()
+    {
+        var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            var pick = Pick();
+            bool sel = !ReferenceEquals(pick, _s);
+            _s = pick;
+            if (sel || _dirtyProps) { _dirtyProps = _dirtyPlayback = false; _ = RefreshAsync(); }
+            else if (_dirtyPlayback) { _dirtyPlayback = false; RefreshPlayback(); }
+        };
+        return t;
+    }
+
+    void OnProps(GlobalSystemMediaTransportControlsSession s, MediaPropertiesChangedEventArgs a) => _ = Ui.InvokeAsync(() =>
+    {
+        // Propriedades de uma sessão que não é a escolhida não mudam qual sessão é escolhida, e trocar de sessão já
+        // dispara um refresh completo.
+        if (_s == null || ReferenceEquals(s, _s) || s.SourceAppUserModelId == _s.SourceAppUserModelId) { _dirtyProps = true; Debounce(); }
+    });
+
+    void OnPlayback(GlobalSystemMediaTransportControlsSession s, PlaybackInfoChangedEventArgs a)
+    {
+        bool p = false, ok = true;
+        try { p = s.GetPlaybackInfo().PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing; }
+        catch { ok = false; }
+        _ = Ui.InvokeAsync(() =>
+        {
+            if (ok) _playing[s] = p;
+            _dirtyPlayback = true;
+            Debounce();
+        });
+    }
+
+    /// <summary>Play/pause, seek e shuffle: só o estado de reprodução mudou, a capa e as propriedades não.</summary>
+    void RefreshPlayback()
+    {
+        if (_s == null) { _ = RefreshAsync(); return; }
+        try { ReadPlayback(_s); _okAt = DateTime.Now; Health.Ok("media"); }
+        catch (Exception e) { Log.Write(e); Health.Fail("media", e.Message); _sig = null; }
+        Emit();
+    }
+
+    void ReadPlayback(GlobalSystemMediaTransportControlsSession s)
+    {
+        var info = s.GetPlaybackInfo();
+        Playing = info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+        Shuffle = info.IsShuffleActive ?? false;
+        Repeat = info.AutoRepeatMode ?? MediaPlaybackAutoRepeatMode.None;
+        var c = info.Controls;
+        CanShuffle = c.IsShuffleEnabled; CanRepeat = c.IsRepeatEnabled;
+        CanPrev = c.IsPreviousEnabled; CanNext = c.IsNextEnabled;
+        _playing[s] = Playing;
+    }
+
+    /// <summary>Evento repetido sem nada novo (comum em navegadores) não acorda a interface à toa.</summary>
+    void Emit()
+    {
+        var sig = (Title, Artist, Album, App, Playing, Shuffle, Repeat, CanShuffle, CanRepeat, CanPrev, CanNext, Cover, Accent, HasSession);
+        if (_sig is { } prev && prev == sig) return;
+        _sig = sig;
+        Changed?.Invoke();
+    }
 
     async Task RefreshAsync()
     {
@@ -110,6 +211,7 @@ public sealed class MediaService
         if (s == null)
         {
             Title = Artist = Album = App = ""; Cover = null; Playing = false; Accent = Colors.White;
+            _sig = null; _coverKey = default; _dom = null;
             _okAt = DateTime.Now; Health.Ok("media");   // "sem sessão" é um estado válido, não uma falha
             Changed?.Invoke();
             return;
@@ -117,23 +219,24 @@ public sealed class MediaService
         try
         {
             var p = await s.TryGetMediaPropertiesAsync();
-            var cover = await LoadAsync(p.Thumbnail);
+            // A capa só é copiada e decodificada (e a cor dominante recalculada) quando a faixa muda: play/pause,
+            // seek e eventos repetidos do navegador reaproveitam a capa que já está na memória.
+            var key = (s.SourceAppUserModelId ?? "", p.Title ?? "", p.Artist ?? "", p.AlbumTitle ?? "");
+            var cover = _coverKey == key && Cover != null ? Cover : null;
+            bool reload = cover == null;
+            if (reload) cover = await LoadAsync(p.Thumbnail);
             if (gen != _gen) return;        // pedido mais novo já partiu: não mistura capa nova com título velho
+            if (reload) { _coverKey = key; _dom = null; }
             Title = p.Title ?? ""; Artist = p.Artist ?? ""; Album = p.AlbumTitle ?? "";
             App = Friendly(s.SourceAppUserModelId);
             Cover = cover;
-            Accent = Settings.Current.DynamicCoverColor && cover != null ? CoverColor.Dominant(cover) : Colors.White;
-            var info = s.GetPlaybackInfo();
-            Playing = info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
-            Shuffle = info.IsShuffleActive ?? false;
-            Repeat = info.AutoRepeatMode ?? MediaPlaybackAutoRepeatMode.None;
-            var c = info.Controls;
-            CanShuffle = c.IsShuffleEnabled; CanRepeat = c.IsRepeatEnabled;
-            CanPrev = c.IsPreviousEnabled; CanNext = c.IsNextEnabled;
+            if (!Settings.Current.DynamicCoverColor || cover == null) Accent = Colors.White;
+            else { _dom ??= CoverColor.Dominant(cover); Accent = _dom.Value; }
+            ReadPlayback(s);
             _okAt = DateTime.Now; Health.Ok("media");
         }
-        catch (Exception e) { Log.Write(e); Health.Fail("media", e.Message); }   // nada foi escrito: o Changed abaixo só repinta o estado atual
-        Changed?.Invoke();
+        catch (Exception e) { Log.Write(e); Health.Fail("media", e.Message); _sig = null; }   // nada foi escrito: o Changed abaixo só repinta o estado atual
+        Emit();
     }
 
     static string Friendly(string? id)

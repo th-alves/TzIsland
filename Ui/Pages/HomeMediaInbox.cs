@@ -304,6 +304,9 @@ public sealed class MediaPage : PageBase
     readonly Image _cover = new() { Stretch = Stretch.UniformToFill };
     public override FrameworkElement? Hero => _coverHost;   // recebe o portador que vem do LED/ícone recolhido
     readonly Grid _coverHost = new();
+    // Caixa da capa: a ALTURA acompanha a proporção da arte (ver OnMedia) para a imagem preencher sem faixa nem corte.
+    // (montada no construtor: precisa do _coverHost)
+    readonly Border _coverBox;
     readonly Border _coverIcon = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
     readonly Image _bg = new() { Stretch = Stretch.UniformToFill, Opacity = 0.16 };
     readonly TextBlock _title = K.T("Nada tocando", 18, K.Fg, true), _artist = K.Cap("", 10.5, K.Label), _app = K.Cap("", 9, K.Label), _cur = K.T("0:00", 10.5, K.Muted), _dur = K.T("0:00", 10.5, K.Muted);
@@ -349,14 +352,14 @@ public sealed class MediaPage : PageBase
 
         var g = K.Cols("auto", "*");
         g.Margin = new Thickness(26, 18, 26, 18);
-        var cover = new Border
+        _coverBox = new Border
         {
             Width = 176, Height = 176, CornerRadius = new CornerRadius(20), Background = K.CardStrong, Child = _coverHost,
-            VerticalAlignment = VerticalAlignment.Center, BorderBrush = K.Stroke, BorderThickness = new Thickness(1)
+            BorderBrush = K.Stroke, BorderThickness = new Thickness(1)   // com Height sempre definida, o Stretch já a centraliza
         };
-        K.RoundClip(_cover, 19);
+        K.RoundClip(_coverBox, 19);
         _coverHost.Children.Add(_coverIcon); _coverHost.Children.Add(_cover);     // sem capa (ex.: alguns vídeos no navegador) fica o ícone
-        g.Children.Add(cover);
+        g.Children.Add(_coverBox);
 
         var s = new StackPanel { Margin = new Thickness(26, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         var src = K.Cols("auto", "*", "auto");
@@ -501,6 +504,11 @@ public sealed class MediaPage : PageBase
         _artist.Text = m.Artist;
         _app.Text = m.HasSession ? m.App : "Abra um reprodutor";
         _srcIcon.Child = Ico.Make(m.IsVideo ? "video" : "music", 13, K.Label, 1.8);
+        // A capa de vídeo é 16:9 (é a proporção dela que faz IsVideo virar true): em vez de cortar as laterais ou
+        // deixar faixa no quadrado, a ALTURA da caixa segue a proporção da arte. Limitada ao que a página mostra de
+        // fato — 176 (arte quadrada, ou sem capa) a 99 (16:9) —, para uma capa retrato não crescer sobre o cartão.
+        double ar = m.Cover is { PixelHeight: > 0 } cv ? cv.PixelWidth / (double)cv.PixelHeight : 1;
+        _coverBox.Height = Math.Round(Math.Clamp(176 / ar, 99, 176));
         _cover.Source = m.Cover;
         _coverIcon.Child = Ico.Make(m.IsVideo ? "video" : "music", 44, K.Muted, 1.2);
         _bg.Source = Settings.Current.MediaBlurBackground ? m.Cover : null;
