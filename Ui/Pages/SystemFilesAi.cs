@@ -295,14 +295,36 @@ public sealed class SystemPage : PageBase, ICardPage
     {
         var s = new PillSlider { Value = max > min ? (cur - min) / (double)(max - min) : 0, ToolTip = label, Fill = K.White, Height = 14 }.Named(label);
         var num = K.Num(Math.Round(s.Value * 100).ToString(CultureInfo.InvariantCulture), 11.5, K.Label);
-        DateTime last = DateTime.MinValue;
+        // Envio serializado e com borda final: um único worker grava sempre o último valor pedido.
+        // Antes o filtro de 90 ms descartava o valor final (soltar o slider logo após um envio deixava o brilho errado)
+        // e vários Task.Run em paralelo podiam gravar fora de ordem.
+        long pend = -1; int busy = 0;
+        void Pump()
+        {
+            if (Interlocked.Exchange(ref busy, 1) != 0) return;
+            Task.Run(() =>
+            {
+                try
+                {
+                    long p;
+                    while ((p = Interlocked.Exchange(ref pend, -1)) >= 0)
+                    {
+                        set((uint)p);
+                        Thread.Sleep(70);
+                    }
+                }
+                finally
+                {
+                    Volatile.Write(ref busy, 0);
+                    if (Volatile.Read(ref pend) >= 0) Pump();
+                }
+            });
+        }
         s.Changed += v =>
         {
             num.Text = Math.Round(v * 100).ToString(CultureInfo.InvariantCulture);
-            if ((DateTime.Now - last).TotalMilliseconds < 90) return;
-            last = DateTime.Now;
-            uint val = (uint)(min + v * (max - min));
-            Task.Run(() => set(val));
+            Interlocked.Exchange(ref pend, (long)(min + v * (max - min)));
+            Pump();
         };
         return CtlRow(Ico.Make(icon, 15, K.Label, 1.7), label, s, num, top);
     }
@@ -523,7 +545,12 @@ public sealed class AiPage : PageBase
 /// </summary>
 public sealed class MirrorPage : PageBase
 {
+    // A MOLDURA tem a proporção do quadro da câmera (ver Fit): preencher a célula do painel cortava a cena nas
+    // laterais e ajustar pela imagem deixava faixa. Com a moldura na proporção certa, a imagem preenche sem sobra.
     readonly Image _view = new() { Stretch = Stretch.UniformToFill, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new ScaleTransform(-1, 1) };
+    readonly Grid _stage = new();                                   // área disponível para a moldura
+    readonly Border _frame;
+    double _ar = 16.0 / 9;                                          // proporção do quadro, até a câmera dizer a dela
     readonly TextBlock _status = K.T("Câmera inativa", 12, K.Dim), _cam = K.T("", 12, K.Fg, true), _err = K.T("", 11, K.Red);
     readonly Button _toggle;
     List<(string Id, string Name)> _cams = new();
@@ -534,9 +561,17 @@ public sealed class MirrorPage : PageBase
     {
         var g = K.Cols("*", "230");
         var mirrorInner = K.RoundClip(new Grid { Children = { _view, _status } }, 15);
-        var frame = new Border { CornerRadius = new CornerRadius(16), Background = K.Surface, BorderBrush = K.CardStroke, BorderThickness = new Thickness(1), Child = mirrorInner, Margin = new Thickness(0, 0, 12, 0) };
+        _frame = new Border
+        {
+            CornerRadius = new CornerRadius(16), Background = K.Surface, BorderBrush = K.CardStroke,
+            BorderThickness = new Thickness(1), Child = mirrorInner,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+        };
         _status.HorizontalAlignment = HorizontalAlignment.Center; _status.VerticalAlignment = VerticalAlignment.Center;
-        g.Children.Add(frame);
+        _stage.Children.Add(_frame);
+        _stage.Margin = new Thickness(0, 0, 12, 0);
+        _stage.SizeChanged += (_, _) => Fit();
+        g.Children.Add(_stage);
 
         var s = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         s.Children.Add(FK.Header("\uE722", "ESPELHO DE CÂMERA"));
@@ -570,7 +605,24 @@ public sealed class MirrorPage : PageBase
         await Svc.Camera.StopAsync();
     }
 
-    void OnFrame() => _view.Source = Svc.Camera.Frame;
+    void OnFrame()
+    {
+        _view.Source = Svc.Camera.Frame;
+        if (Svc.Camera.Frame is { PixelHeight: > 0 } f)
+        {
+            double ar = f.PixelWidth / (double)f.PixelHeight;
+            if (Math.Abs(ar - _ar) > 0.01) { _ar = ar; Fit(); }
+        }
+    }
+
+    /// <summary>Maior retângulo com a proporção do quadro que cabe na área do painel: sem corte e sem faixa.</summary>
+    void Fit()
+    {
+        double w = _stage.ActualWidth, h = _stage.ActualHeight;
+        if (w <= 1 || h <= 1) return;
+        if (w / h > _ar) w = h * _ar; else h = w / _ar;
+        _frame.Width = w; _frame.Height = h;      // sem arredondar: a proporção fica exata e a imagem não sofre nem 1 px de corte
+    }
 
     void OnState()
     {
