@@ -1,3 +1,5 @@
+﻿using System.Windows.Interop;
+
 namespace TzIsland;
 
 public partial class App : Application
@@ -143,8 +145,8 @@ public partial class App : Application
         settle.Tick += (_, _) =>
         {
             // Espera o laço parar (assentar é exatamente o motor deixar de pedir quadros), com piso de 1,5 s:
-            // em uma das medições a cascata ainda estava viva nesse momento. O recolhido deixou de animar em
-            // repouso (LED ocioso imóvel), então os dois estados assentam.
+            // em uma das medições a cascata ainda estava viva nesse momento. O recolhido não anima em repouso,
+            // então os dois estados assentam.
             double elapsed = clock.Elapsed.TotalSeconds;
             if (elapsed < (MotionHost.Running ? BenchSettleMax : BenchSettle)) return;
             settle.Stop();
@@ -333,13 +335,29 @@ public partial class App : Application
         // --look: dá para fotografar cada tema sem depender do que está salvo (nada é gravado no settings.json).
         if (LookOf(args) is { } look) Settings.Current.Look = look;
 
+        // --size 940x444: fotografa a ilha num tamanho escolhido (não grava nada no settings.json).
+        int zi = Array.IndexOf(args, "--size");
+        if (zi >= 0 && zi + 1 < args.Length)
+        {
+            var wh = args[zi + 1].Split('x');
+            if (wh.Length == 2
+                && double.TryParse(wh[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var sw)
+                && double.TryParse(wh[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var sh))
+            { Settings.Current.ExpandedWidth = sw; Settings.Current.ExpandedHeight = sh; }
+        }
+
+        // --cycle pasta: abre e recolhe a ilha de verdade N vezes, captura a TELA em cada estado e mede o resto
+        // preto que sobra fora da silhueta (a região do HWND não repinta sozinha).
+        int cyc = Array.IndexOf(args, "--cycle");
+        if (cyc >= 0 && cyc + 1 < args.Length) { RunCycle(args[cyc + 1]); return; }
+
         // --settings: fotografa a janela de Configurações (útil para conferir abas novas).
         if (args.Contains("--settings"))
         {
             int ti = Array.IndexOf(args, "--tab");
             int tab = ti >= 0 && ti + 1 < args.Length && int.TryParse(args[ti + 1], out var t) ? t : 0;
             var sw = SettingsWindow.ShowSingle();
-            Dispatcher.InvokeAsync(() =>
+            Dispatcher.InvokeAsync(async () =>
             {
                 try
                 {
@@ -349,8 +367,69 @@ public partial class App : Application
                     int sc = Array.IndexOf(args, "--scroll");
                     if (sc >= 0 && sc + 1 < args.Length && double.TryParse(args[sc + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out var offset))
                         sw.ScrollForShot(offset);
+                    // --hover nav|control: pinta o realce que o mouse pintaria, pela mesma função dos eventos.
+                    int hi = Array.IndexOf(args, "--hover");
+                    if (hi >= 0) sw.HoverForShot(hi + 1 < args.Length && !args[hi + 1].StartsWith("--") ? args[hi + 1] : "nav");
                     sw.UpdateLayout();
-                    Log.Write("shot: " + Shot.Save((FrameworkElement)sw.Content, sw.Width, sw.Height, shot.Dir, "settings-" + tab, shot.Scale));
+                    // O realce só existe no quadro seguinte: sem esta espera a captura de TELA (que copia o quadro
+                    // já composto pelo DWM) sai sem ele. O RTB renderiza a árvore na hora e não precisa disto.
+                    if (hi >= 0) await Task.Delay(700);
+                    var root = (FrameworkElement)sw.Content;
+                    root.UpdateLayout();
+                    // Diagnóstico do texto: janela em camada (WS_EX_LAYERED) ou DPI fracionário explicam texto com AA
+                    // cinza. Fica no log do harness para a conferência em 1,25x não depender de olho.
+                    var hwnd = new WindowInteropHelper(sw).Handle;
+                    int ex = Native.GetWindowLong(hwnd, Native.GWL_EXSTYLE);
+                    var dpi = VisualTreeHelper.GetDpi(sw);
+                    Log.Write($"shot: dpi={dpi.DpiScaleX:0.##} layered={(ex & 0x00080000) != 0} allowsTransparency={sw.AllowsTransparency} " +
+                              $"formatting={TextOptions.GetTextFormattingMode(sw)} rendering={TextOptions.GetTextRenderingMode(sw)} " +
+                              $"opacity={sw.Opacity:0.##} w={sw.ActualWidth:0.#} h={sw.ActualHeight:0.#}");
+                    if (shot.Dump)
+                        Log.Write("dump: " + Shot.DumpTree(root, System.IO.Path.Combine(shot.Dir, "tree-settings-" + tab + ".txt")));
+                    // --measure: retângulos dos controles com rótulo, para o script medir a tinta do texto no PNG.
+                    if (args.Contains("--measure"))
+                    {
+                        // O véu de fim de rolagem escurece o pé da aba e falsearia a tinta do texto ali.
+                        sw.HideVeilForShot();
+                        sw.UpdateLayout();
+                        Log.Write("labels: " + Shot.DumpLabels(root, System.IO.Path.Combine(shot.Dir, "labels-" + tab + ".txt"), shot.EffectiveScale));
+                        // Sobra de cada cartão: altura real × altura do conteúdo × folga no fim e nas laterais.
+                        Log.Write("cards: " + Shot.DumpCards(root, System.IO.Path.Combine(shot.Dir, "cards-" + tab + ".txt"), shot.EffectiveScale));
+                        // Ocupação horizontal de cada linha: faixa vazia à direita é o defeito que o print mostrava.
+                        Log.Write("rows: " + Shot.DumpRows(root, System.IO.Path.Combine(shot.Dir, "rows-" + tab + ".txt"), shot.EffectiveScale));
+                        // Faces registradas da família embutida: prova de que o peso vem de arquivo estático.
+                        Log.Write("faces: " + K.Faces());
+                    }
+                    // --as nome: muda o nome-base do PNG (o mesmo aba fotografada em estados diferentes).
+                    int ai = Array.IndexOf(args, "--as");
+                    string baseName = ai >= 0 && ai + 1 < args.Length ? args[ai + 1] : "settings-" + tab;
+                    string png = Shot.Save(root, root.ActualWidth, root.ActualHeight, shot.Dir, baseName, shot.EffectiveScale);
+                    Log.Write("shot: " + png);
+                    // --crop nome:l,t,w,h  (em DIP) → recorte na mesma escala do PNG (diff por painel).
+                    int ci = Array.IndexOf(args, "--crop");
+                    if (ci >= 0 && ci + 1 < args.Length)
+                    {
+                        string spec = args[ci + 1];
+                        int colon = spec.IndexOf(':');
+                        string cname = colon > 0 ? spec[..colon] : "crop";
+                        var parts = (colon > 0 ? spec[(colon + 1)..] : spec).Split(',');
+                        if (parts.Length == 4
+                            && double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var cx)
+                            && double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var cy)
+                            && double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var cw)
+                            && double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out var ch))
+                        {
+                            double k = shot.EffectiveScale;
+                            var rect = new System.Windows.Int32Rect((int)Math.Round(cx * k), (int)Math.Round(cy * k),
+                                (int)Math.Round(cw * k), (int)Math.Round(ch * k));
+                            Log.Write("crop: " + Shot.Crop(png, System.IO.Path.Combine(shot.Dir, cname + "@" + shot.Scale.ToString("0.##", CultureInfo.InvariantCulture) + "x.png"), rect));
+                        }
+                    }
+                    // --print: o HWND já composto pelo DWM (pixels de tela e ClearType). O RTB acima só tem AA cinza.
+                    if (args.Contains("--print")) Log.Write("print: " + Shot.CaptureWindow(sw, shot.Dir, baseName + "-print"));
+                    // --screen: pixels da TELA em volta da janela. O PrintWindow desenha o conteúdo inteiro e não mostra
+                    // o que o DWM recortou: é esta a única prova do canto (mesmo caminho do --cycle da ilha).
+                    if (args.Contains("--screen")) Log.Write("screen: " + Shot.CaptureWindowArea(sw, shot.Dir, baseName + "-screen", 12));
                 }
                 catch (Exception ex) { Log.Write(ex); }
                 Shutdown();
@@ -363,16 +442,70 @@ public partial class App : Application
 
         var win = new IslandWindow();
         win.Show();
-        Dispatcher.InvokeAsync(() =>
+        Dispatcher.InvokeAsync(async () =>
         {
             try
             {
                 if (shot.Page != null) win.ShotPage(shot.Page);
+                // --wx 25|Nublado: preenche o bloco do clima com o dado de referência (o harness não tem rede).
+                int wi = Array.IndexOf(args, "--wx");
+                if (wi >= 0 && wi + 1 < args.Length)
+                {
+                    var parts = args[wi + 1].Split('|');
+                    if (parts.Length >= 2 && double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var wt))
+                        win.ShotWeather(wt, parts[1], parts.Length > 2 ? parts[2] : "cloud");
+                }
+                // --clockdate "TEXTO": fixa a data do cartão (a mais longa do ano) sem rede nem relógio.
+                int di = Array.IndexOf(args, "--clockdate");
+                if (di >= 0 && di + 1 < args.Length
+                    && DateTime.TryParse(args[di + 1], CultureInfo.InvariantCulture, DateTimeStyles.None, out var shotDay))
+                    win.ShotDate(shotDay);
                 win.ApplyShotState(shot.State);
+                // --hover no Início: a linha do Brilho só entra depois da varredura de monitores (assíncrona).
+                // Sem esta espera o realce dela saía 0x0 no dump e não havia o que comparar com o do Volume.
+                if (shot.Hover && shot.Page == "home") await Task.Delay(800);
                 win.UpdateLayout();
+                // --scroll: as páginas longas (o Início tem duas fileiras abaixo da dobra) precisam de um PNG rolado.
+                int sc = Array.IndexOf(args, "--scroll");
+                if (sc >= 0 && sc + 1 < args.Length && double.TryParse(args[sc + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out var offset))
+                {
+                    win.ShotScroll(offset);
+                    win.UpdateLayout();
+                }
+                // --navscroll top|mid|end|<pixels>: rola a barra de seções (o defeito do quadrado preto é de rolagem).
+                int ns = Array.IndexOf(args, "--navscroll");
+                if (ns >= 0)
+                {
+                    string pos = ns + 1 < args.Length && !args[ns + 1].StartsWith("--") ? args[ns + 1] : "mid";
+                    double max = win.NavScrollMax();
+                    double off = pos switch
+                    {
+                        "top" => 0,
+                        "end" => max,
+                        "mid" => max / 2,
+                        _ => double.TryParse(pos, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : 0
+                    };
+                    win.ShotNavScroll(off);
+                    win.UpdateLayout();
+                    Log.Write($"nav: offset={off:0.##} max={max:0.##} pos={pos}");
+                }
+                var root = (FrameworkElement)win.Content;
+                if (shot.Page == "home") Log.Write(win.ShotClockReport(root));
+                // --focus: leva o foco de teclado ao controle nomeado antes do PNG (o anel de foco é um estado real).
+                if (shot.FocusName is { Length: > 0 } fn)
+                {
+                    if (Shot.FocusBy(root, fn)) win.UpdateLayout();
+                    else Log.Write("shot: --focus não encontrou " + fn);
+                }
+                // --dump: régua de padronização em texto (padding, raio, borda, alturas e tipografia de cada cartão).
+                if (shot.Dump)
+                    Log.Write("dump: " + Shot.DumpTree(root, System.IO.Path.Combine(shot.Dir, "tree-" + (shot.Page ?? shot.State) + ".txt")));
+                // --measure: retângulos dos rótulos das páginas, para a mesma régua de centralização.
+                if (args.Contains("--measure"))
+                    Log.Write("labels: " + Shot.DumpLabels(root, System.IO.Path.Combine(shot.Dir, "labels-" + (shot.Page ?? shot.State) + ".txt"), shot.EffectiveScale));
                 string suffix = shot.Page != null ? "-" + shot.Page : "";
                 string? tag = shot.Dpi > 0 ? $"dpi{shot.Dpi:0}" : null;
-                Log.Write("shot: " + Shot.Save((FrameworkElement)win.Content, win.Width, win.Height, shot.Dir, shot.State + suffix, shot.EffectiveScale, tag));
+                Log.Write("shot: " + Shot.Save(root, win.Width, win.Height, shot.Dir, shot.State + suffix, shot.EffectiveScale, tag));
             }
             catch (Exception ex) { Log.Write(ex); }
             Shutdown();
@@ -385,7 +518,41 @@ public partial class App : Application
     /// Roda offscreen (<see cref="IslandWindow.RenderOnly"/>): nada aparece no desktop e a tela não é
     /// capturada, então serve para CI e para rodar enquanto se trabalha. Cada caso é conferido pelo
     /// tamanho em pixels e pela fração de pixels desenhados; sai com código 1 se algum sair em branco.
+    /// <summary>
+    /// Harness do ciclo abrir→fechar: 10 voltas com animação de verdade, uma captura da TELA por estado e a medida
+    /// do preto que sobrou fora da silhueta. A captura de base é feita com a janela escondida: é o que devia estar
+    /// atrás da ilha, e é com ela que a comparação não depende do papel de parede.
     /// </summary>
+    async void RunCycle(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        const int rounds = 10, pad = 15;
+        var win = new IslandWindow();
+        win.Show();
+        await Task.Delay(900);
+        var log = new System.Text.StringBuilder();
+        win.Visibility = Visibility.Hidden;
+        await Task.Delay(250);
+        string baseline = Shot.CaptureWindowArea(win, dir, "cycle-base", pad);
+        win.Visibility = Visibility.Visible;
+        await Task.Delay(500);
+        for (int i = 1; i <= rounds; i++)
+        {
+            foreach (var state in new[] { "aberta", "recolhida" })
+            {
+                win.CycleToggle();
+                await Task.Delay(700);                       // o morph mais longo assenta bem antes disso
+                win.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                string png = Shot.CaptureWindowArea(win, dir, $"cycle-{i:00}-{state}", pad);
+                var (n, box) = Shot.BlackOutside(baseline, png, win.CycleBox(), pad);
+                log.AppendLine($"volta {i} {state}: preto_fora={n} caixa={box}");
+            }
+        }
+        File.WriteAllText(Path.Combine(dir, "cycle-report.txt"), log.ToString());
+        Log.Write(log.ToString());
+        Shutdown();
+    }
+
     async void RunDpiMatrix(Shot.Args shot)
     {
         var lines = new List<string>

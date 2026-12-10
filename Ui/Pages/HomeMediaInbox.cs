@@ -1,3 +1,4 @@
+using System.Windows.Automation;
 using Windows.Media;
 
 namespace TzIsland;
@@ -17,36 +18,204 @@ public sealed class HomePage : PageBase, ICardPage
     static readonly CultureInfo Pt = new("pt-BR");
     readonly SysStats _sys = new();
 
-    // Sistema
-    readonly RingGauge _cpu = new() { Width = 52, Height = 52 }, _ram = new() { Width = 52, Height = 52 }, _disk = new() { Width = 52, Height = 52 };
-    // Relógio
-    readonly TextBlock _time = K.Num("", 34), _weekday = K.T("", 12.5, K.Label), _date = K.T("", 11, K.Muted);
+    // Sistema: anéis grandes (a referência põe três anéis de 74 px com o ícone no topo e o % logo abaixo)
+    readonly RingGauge _cpu = new() { Width = 74, Height = 74, PercentOffsetY = 8 },
+                      _ram = new() { Width = 74, Height = 74, PercentOffsetY = 8 },
+                      _disk = new() { Width = 74, Height = 74, PercentOffsetY = 8 };
+    // Relógio: a hora é o maior elemento da tela; a data vira uma única linha em caixa alta
+    // Relógio grande em peso normal: a referência é fina comparada ao SemiBold, mas não a ponto do Light
+    // (medido lado a lado: Light saía mais magro que a hora dela).
+    // Tamanho do relógio em DIP: a largura mínima da coluna dele é medida com este mesmo número.
+    // 60 (era 56): o cartão perdeu a faixa da marca e a altura que ela usava agora é da hora — um degrau só.
+    const double ClockSize = 60;
+    // A data não encurta: com o ano fora, "SEGUNDA-FEIRA · 30 SETEMBRO" cabe na coluna do relógio em 760 DIP.
+    const double DateSize = 10;
+    readonly TextBlock _time = K.Num("", ClockSize).Weight(FontWeights.Normal), _when = K.T("", DateSize, K.Muted);
     // Tocando agora
-    readonly TextBlock _title = K.T("Nada tocando", 13.5, K.Fg, true), _artist = K.Cap("", 9.5, K.Label), _cur = K.T("0:00", 10, K.Muted);
-    readonly PillSlider _prog = new PillSlider { ReadOnly = true, Fill = K.White, ShowThumb = true, Height = 14 }.Named("Progresso da música");
+    readonly Image _cover = new() { Stretch = Stretch.UniformToFill };
+    readonly Grid _artHost = new();
+    readonly Border _artIcon = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+    readonly TextBlock _title = K.T("Nada tocando", 16, K.Fg, true), _artist = K.T("", 12, K.Faint), _cur = K.T("0:00", 10.5, K.Dim), _durT = K.T("", 10.5, K.Muted);
+    // Espectro do cartão: barras lime ao vivo, ao lado do artista (pedido da referência).
+    readonly EqBars _npEq = new(40) { BarWidth = 2.2, Gap = 2.7, Height = 16, Fill = K.Accent };
+    // Altura final (14) é ajustada no construtor, junto do resto da barra de progresso.
+    readonly PillSlider _prog = new PillSlider { ReadOnly = true, Fill = K.AccentGradient, ShowThumb = true }.Named("Progresso da música");
     readonly Button _play;
     // Bateria
-    readonly TextBlock _batNum = K.Num("", 32), _batSub = K.T("", 11, K.Label);
+    readonly TextBlock _batNum = K.Num("", 42), _batSub = K.T("", 11, K.Faint);
+    readonly BatteryGlyph _batGlyph = new() { Width = 54, Height = 28, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
     // Som
-    readonly PillSlider _vol = new PillSlider { Fill = K.White, Height = 14 }.Named("Volume"), _bri = new PillSlider { Fill = K.White, Height = 14 }.Named("Brilho");
+    readonly PillSlider _vol = new PillSlider { Fill = K.AccentGradient, Height = 16 }.Named("Volume"), _bri = new PillSlider { Fill = K.AccentGradient, Height = 16 }.Named("Brilho");
+    readonly TextBlock _volNum = K.Num("", 11.5, K.Fg), _briNum = K.Num("", 11.5, K.Fg);
+    // Rodapé do card Controles: Bluetooth e saída de áudio (dados reais dos mesmos serviços da página Sistema).
+    readonly TextBlock _btFoot = K.T("Bluetooth", 11, K.Fg), _btState = K.T("", 10.5, K.Faint);
+    readonly TextBlock _outFoot = K.T("Saída", 11, K.Fg), _outState = K.T("", 10.5, K.Faint);
+    // Relógio + clima: colunas do tamanho da TINTA e grupo centralizado no palco (ver FitClock).
+    readonly Grid _clockCol = new(), _wxTop = new(), _wxCol = new(), _clockGroup = new();
+    // Cada texto mora num Canvas do tamanho EXATO da tinta: o Canvas mede o filho sem limite (o TextBlock não
+    // encolhe nem recorta) e o desenho é posicionado pelo canto da tinta, não pela caixa do TextBlock.
+    readonly Canvas _timeCanvas = new(), _dateCanvas = new(), _iconCanvas = new(), _tempCanvas = new(), _labelCanvas = new();
+    readonly Border _wxDivider = new() { Width = 1, Height = 76, Background = K.Hex("#1AFFFFFF"), VerticalAlignment = VerticalAlignment.Center };
+    IconHost _wxIcon = Ico.Make("cloud", 38, K.Faint, 1.5);
+    Border? _clockStage;              // palco interno: a medida da área útil sai dele
+    Rect _inkTime, _inkDate, _inkTemp, _inkLabel, _inkIcon;
+    string _fitKey = "";
+    double _dateSize0;                // grau cheio da data (o FitClock reduz um degrau de cada vez quando não cabe)
+    bool _shotWx;                     // --wx: o dado falso do harness manda, o serviço não sobrescreve
+    bool _shotDate;                   // --clockdate: data fixa no PNG (a mais longa do ano, para provar que cabe)
     readonly Button _mute;
-    readonly Grid _briRow = K.Cols("22", "*");
+    // Linha COMPLETA do Brilho (realce + conteúdo), montada pelo mesmo ControlRow do Volume.
+    readonly Grid _briRow;
     // Clima / Agenda
-    readonly TextBlock _temp = K.Num("", 28), _wLabel = K.T("", 11.5, K.Label), _wDays = K.T("", 10.5, K.Muted);
-    readonly Border _wIconHost = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+    readonly TextBlock _temp = K.Num("", 50), _wLabel = K.T("", 11.5, K.Muted), _wDays = K.T("", 11, K.Muted);
     readonly TextBlock _next = K.T("", 12.5, K.Fg, true), _nextSub = K.T("", 11, K.Muted);
     readonly DispatcherTimer _t = new() { Interval = TimeSpan.FromSeconds(1) };
     int _tick;
 
     static TextBlock Wrap(TextBlock t) { t.TextWrapping = TextWrapping.Wrap; t.TextTrimming = TextTrimming.CharacterEllipsis; return t; }
 
-    static UIElement RingWithCaption(RingGauge r, string caption)
+    // Badge circular do ícone na faixa de dispositivos (a referência põe o ícone num disco de vidro).
+    static readonly Brush GlassDot = K.Hex("#16FFFFFF");
+
+    static UIElement RingWithCaption(RingGauge r, string caption, string icon)
     {
+        // Anel com o ícone da métrica no topo e o percentual logo abaixo, como na referência.
+        var ring = new Grid { Width = 74, Height = 74, HorizontalAlignment = HorizontalAlignment.Center };
+        ring.Children.Add(r);
+        var ic = Ico.Make(icon, 15, K.Faint, 1.6);
+        ic.HorizontalAlignment = HorizontalAlignment.Center; ic.VerticalAlignment = VerticalAlignment.Top;
+        ic.Margin = new Thickness(0, 14, 0, 0);
+        ring.Children.Add(ic);
         var sp = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
-        sp.Children.Add(r);
-        var c = K.Cap(caption, 8.5, K.Muted); c.HorizontalAlignment = HorizontalAlignment.Center; c.Margin = new Thickness(0, 5, 0, 0);
+        sp.Children.Add(ring);
+        var c = K.Cap(K.Spaced(caption.ToUpper(Pt)), 10.5, K.Faint);
+        c.HorizontalAlignment = HorizontalAlignment.Center; c.Margin = new Thickness(0, 8, 0, 0);
         sp.Children.Add(c);
         return sp;
+    }
+
+    /// <summary>
+    /// Caixa da TINTA de um TextBlock: a do desenho dos glifos, não a do TextBlock. O DesiredSize inclui a folga
+    /// lateral do Inter, e era ela que deslocava o grupo. Mede com o mesmo motor de texto do app (um TextBlock
+    /// gêmeo renderizado em 4× e varrido por alfa), então algarismos tabulares e tracking entram na conta.
+    /// </summary>
+    static Rect InkOf(TextBlock tb)
+    {
+        var probe = new TextBlock
+        {
+            Text = tb.Text, FontFamily = tb.FontFamily, FontSize = tb.FontSize, FontWeight = tb.FontWeight,
+            FontStyle = tb.FontStyle, FontStretch = tb.FontStretch, Foreground = Brushes.White,
+            TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.None,
+            LineHeight = tb.LineHeight, LineStackingStrategy = tb.LineStackingStrategy, UseLayoutRounding = false
+        };
+        System.Windows.Documents.Typography.SetNumeralAlignment(probe, System.Windows.Documents.Typography.GetNumeralAlignment(tb));
+        probe.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var d = probe.DesiredSize;
+        if (d.Width < 1 || d.Height < 1) return Rect.Empty;
+        const double S = 4;         // 4×: a borda da tinta sai com 0,25 DIP de resolução
+        const double Pad = 6;
+        double w = d.Width + Pad * 2, h = d.Height + Pad * 2;
+        var host = new Border { Width = w, Height = h, Background = Brushes.Transparent, Child = probe, Padding = new Thickness(Pad) };
+        host.Measure(new Size(w, h)); host.Arrange(new Rect(0, 0, w, h)); host.UpdateLayout();
+        int pw = (int)Math.Ceiling(w * S), ph = (int)Math.Ceiling(h * S);
+        var rtb = new RenderTargetBitmap(pw, ph, 96 * S, 96 * S, PixelFormats.Pbgra32);
+        rtb.Render(host);
+        var px = new byte[pw * ph * 4];
+        rtb.CopyPixels(px, pw * 4, 0);
+        int minX = int.MaxValue, minY = int.MaxValue, maxX = -1, maxY = -1;
+        for (int y = 0; y < ph; y++)
+            for (int x = 0; x < pw; x++)
+                if (px[(y * pw + x) * 4 + 3] >= 40)
+                {
+                    if (x < minX) minX = x; if (x > maxX) maxX = x;
+                    if (y < minY) minY = y; if (y > maxY) maxY = y;
+                }
+        if (maxX < 0) return Rect.Empty;
+        return new Rect(minX / S - Pad, minY / S - Pad, (maxX - minX + 1) / S, (maxY - minY + 1) / S);
+    }
+
+    /// <summary>Encosta a TINTA de um elemento no canto superior esquerdo da célula dele (a célula tem o tamanho da tinta).</summary>
+    static void Place(Canvas c, FrameworkElement el, Rect ink, double dx = 0, double dy = 0)
+    {
+        c.Width = Math.Max(0, ink.Width); c.Height = Math.Max(0, ink.Height);
+        c.ClipToBounds = false;
+        Canvas.SetLeft(el, -ink.X + dx);
+        Canvas.SetTop(el, -ink.Y + dy);
+    }
+
+    /// <summary>
+    /// Dimensiona as duas colunas do cartão pela tinta e centraliza o grupo no palco. Cada coluna tem exatamente a
+    /// largura da própria tinta, então o grupo é o bloco de tinta: os vãos laterais saem iguais por construção.
+    /// A folga entre as colunas cede primeiro quando a área útil é pequena; a tinta nunca é cortada.
+    /// </summary>
+    void FitClock()
+    {
+        if (_clockStage == null) return;
+        string key = _time.Text + "|" + _when.Text + "|" + _temp.Text + "|" + _wLabel.Text + "|" + _clockStage.ActualWidth.ToString("0.##");
+        if (key == _fitKey) return;
+        _fitKey = key;
+        if (_dateSize0 > 0 && _when.FontSize != _dateSize0) _when.FontSize = _dateSize0;   // a data volta ao grau cheio quando cabe
+
+        static Rect Safe(Rect r) => r.IsEmpty ? new Rect(0, 0, 0, 0) : r;
+        _inkTime = Safe(InkOf(_time)); _inkDate = Safe(InkOf(_when));
+        _inkTemp = Safe(InkOf(_temp)); _inkLabel = Safe(InkOf(_wLabel));
+        _inkIcon = Safe(_wxIcon.InkBox());
+        double cw = Math.Max(_inkTime.Width, _inkDate.Width);
+        double rowIcon = Math.Max(_inkIcon.Height, _inkTemp.Height);
+        double wxTopW = _inkIcon.Width + 8 + _inkTemp.Width;
+        double wxW = Math.Max(wxTopW, _inkLabel.Width);
+
+        // Área útil do palco. Se as duas tintas não couberem, quem cede é o GRAU DA DATA, um degrau por vez, até
+        // caber com a folga mínima entre as colunas: o texto nunca é cortado nem sai do centro (a data mais longa do
+        // ano — "SEGUNDA-FEIRA · 30 SETEMBRO" — media 220 DIP e estourava o cartão de 403).
+        double avail = _clockStage.ActualWidth - _clockStage.BorderThickness.Left - _clockStage.BorderThickness.Right
+                       - _clockStage.Padding.Left - _clockStage.Padding.Right;
+        const double MinGap = 4, OuterMin = 4;   // no mínimo 4 DIP de respiro do palco em cada lado
+        if (avail > 1)
+            while (_when.FontSize > 8.5 && cw + 2 * MinGap + 1 + wxW > avail - 2 * OuterMin)
+            {
+                _when.FontSize = Math.Max(8.5, _when.FontSize - 1.5);
+                _inkDate = Safe(InkOf(_when));
+                cw = Math.Max(_inkTime.Width, _inkDate.Width);
+            }
+
+        // Cada tinta ganha a mesma folga nos dois lados da célula dela (a célula tem a largura da tinta mais
+        // larga do par): a hora e a data compartilham o mesmo eixo, o clima fica centrado no bloco dele.
+        Place(_timeCanvas, _time, _inkTime, (cw - _inkTime.Width) / 2);
+        Place(_dateCanvas, _when, _inkDate, (cw - _inkDate.Width) / 2);
+        Place(_tempCanvas, _temp, _inkTemp); Place(_labelCanvas, _wLabel, _inkLabel, (wxW - _inkLabel.Width) / 2);
+        _iconCanvas.Margin = new Thickness(0, (rowIcon - _inkIcon.Height) / 2, 0, 0);
+        Place(_iconCanvas, _wxIcon, _inkIcon);
+
+        _clockCol.ColumnDefinitions[0].Width = new GridLength(cw);
+        _clockCol.RowDefinitions[0].Height = new GridLength(_inkTime.Height);
+        _clockCol.RowDefinitions[1].Height = new GridLength(2);
+        _clockCol.RowDefinitions[2].Height = new GridLength(_inkDate.Height);
+
+        _wxTop.ColumnDefinitions[0].Width = new GridLength(_inkIcon.Width);
+        _wxTop.ColumnDefinitions[1].Width = new GridLength(8);
+        _wxTop.ColumnDefinitions[2].Width = new GridLength(_inkTemp.Width);
+        _wxTop.RowDefinitions[0].Height = new GridLength(rowIcon);
+        _wxCol.ColumnDefinitions[0].Width = new GridLength(wxW);
+        _wxCol.RowDefinitions[0].Height = new GridLength(rowIcon);
+        _wxCol.RowDefinitions[1].Height = new GridLength(2);
+        _wxCol.RowDefinitions[2].Height = new GridLength(_inkLabel.Height);
+
+        // A folga entre as colunas cresce até 10 DIP e o resto fica de respiro nas bordas do palco (nunca menos
+        // de OuterMin de cada lado).
+        double gap = 10;
+        if (avail > 1) gap = Math.Clamp((avail - 2 * OuterMin - cw - wxW - 1) / 2, MinGap, 10);
+        _clockGroup.ColumnDefinitions[0].Width = new GridLength(cw);
+        _clockGroup.ColumnDefinitions[1].Width = new GridLength(gap);
+        _clockGroup.ColumnDefinitions[3].Width = new GridLength(gap);
+        _clockGroup.ColumnDefinitions[4].Width = new GridLength(wxW);
+    }
+
+    /// <summary>Data por extenso, sem o ano: "QUINTA-FEIRA · 10 DEZ". O ano era o que estourava a coluna.</summary>
+    static string DayLine(DateTime d)
+    {
+        var day = d.ToString("dd MMM", Pt).Replace(".", "").ToUpper(Pt).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return K.Spaced(d.ToString("dddd", Pt).ToUpper(Pt)) + "  ·  " + string.Join("   ", day.Select(K.Spaced));
     }
 
     // Cartões do Início, na ordem escolhida pelo usuário (Configurações > Módulos > Cartões da página Início).
@@ -55,86 +224,227 @@ public sealed class HomePage : PageBase, ICardPage
 
     public HomePage()
     {
-        Root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Root.RowDefinitions.Add(new RowDefinition { Height = K.GL("*") });
+        // ---- Composição da referência: duas colunas (a esquerda mais larga), sem cabeçalho de página. O cartão do
+        // relógio não tem faixa de marca: o palco ocupa o cartão inteiro. As duas primeiras linhas fecham a altura da ilha; o que vem depois
+        // (Bateria, Agenda) continua abaixo, na rolagem.
+        Board = new CardBoard(2, new[] { "1.34*", "1*" }, r => r == 0 ? 182 : 206, false, K.Gap);
 
-        // ---- Cabeçalho: ⌂ Início  qua., 30 set
-        var head = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(4, 0, 0, 9) };
-        head.Children.Add(Ico.Make("home", 15, K.Fg, 1.8).M(0, 0, 8, 0));
-        head.Children.Add(K.T("Início", 13, K.Fg, true).Vc());
-        var hd = K.T(DateTime.Now.ToString("ddd, d MMM", Pt), 11.5, K.Muted); hd.Margin = new Thickness(9, 1, 0, 0);
-        head.Children.Add(hd.Vc());
-        Root.Children.Add(head);
-
-        Board = new CardBoard(3, new[] { "1*", "1*", "1*" }, r => r == 0 ? 148 : 124);
-
-        // ---- SISTEMA
+        // ---- SISTEMA (topo da coluna direita)
         var sysRow = new UniformGrid3();
-        sysRow.Add(RingWithCaption(_cpu, "CPU")); sysRow.Add(RingWithCaption(_ram, "RAM")); sysRow.Add(RingWithCaption(_disk, "Disco"));
-        var sysCard = Card("monitor", "Sistema", sysRow.Host);
-        sysRow.Host.VerticalAlignment = VerticalAlignment.Top;
+        sysRow.Add(RingWithCaption(_cpu, "CPU", "cpu")); sysRow.Add(RingWithCaption(_ram, "RAM", "memory")); sysRow.Add(RingWithCaption(_disk, "Disco", "hard-drive"));
+        var sysCard = Card("monitor", "Sistema", sysRow.Host, () => IslandWindow.Instance?.OpenPage("system"));
+        sysRow.Host.VerticalAlignment = VerticalAlignment.Center;
 
-        // ---- RELÓGIO (2 colunas)
-        var clock = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        clock.Children.Add(_time); clock.Children.Add(_weekday.M(0, 1, 0, 0)); clock.Children.Add(_date.M(0, 1, 0, 0));
-        _clockCard = Card("clock", "Relógio", clock);
+        // ---- RELÓGIO + CLIMA: um cartão só, com um palco interno (como na referência). O grupo inteiro é medido
+        // pela TINTA das duas colunas e centralizado no palco: a folga lateral do Inter não entra na conta, então
+        // a hora não boia à esquerda nem o clima encosta na borda direita. Ver FitClock/InkOf.
+        // Nem a hora nem a data encurtam: sem reticências e sem recorte. As duas colunas têm exatamente a largura
+        // da própria tinta, então o grupo cabe sem cortar nada.
+        _dateSize0 = _when.FontSize;
+        _time.TextTrimming = TextTrimming.None;
+        _when.TextWrapping = TextWrapping.NoWrap; _when.TextTrimming = TextTrimming.None;
+        _temp.TextTrimming = TextTrimming.None; _wLabel.TextTrimming = TextTrimming.None;
+        foreach (var cv in new[] { _timeCanvas, _dateCanvas, _iconCanvas, _tempCanvas, _labelCanvas })
+        {
+            cv.HorizontalAlignment = HorizontalAlignment.Left;
+            cv.VerticalAlignment = VerticalAlignment.Top;
+            cv.ClipToBounds = false;
+        }
+        _timeCanvas.Children.Add(_time);
+        _dateCanvas.Children.Add(_when);
+        _clockCol.Children.Add(_timeCanvas.At(row: 0));
+        _clockCol.Children.Add(_dateCanvas.At(row: 2));
+        for (int i = 0; i < 3; i++) _clockCol.RowDefinitions.Add(new RowDefinition { Height = new GridLength(0) });
+        _clockCol.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0) });
 
-        // ---- TOCANDO AGORA (2 colunas)
-        _play = FK.RoundButton("\uE768", "Reproduzir/Pausar", () => Svc.Media.PlayPause(), 28, K.White, K.Ink, 10);
-        var np = K.Rows("auto", "auto", "auto", "*");
-        np.Children.Add(_title);
-        np.Children.Add(_artist.At(row: 1).M(0, 2, 0, 0));
-        _prog.Margin = new Thickness(0, 6, 0, 0);
-        np.Children.Add(_prog.At(row: 2));
-        var foot = K.Cols("auto", "*");
-        var ctl = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        ctl.Children.Add(K.IconBtn("\uE892", "Anterior", () => Svc.Media.Prev(), 12, 28, 26, K.Fg));
-        ctl.Children.Add(_play.M(2, 0, 2, 0));
-        ctl.Children.Add(K.IconBtn("\uE893", "Próxima", () => Svc.Media.Next(), 12, 28, 26, K.Fg));
-        foot.Children.Add(ctl);
-        _cur.HorizontalAlignment = HorizontalAlignment.Right;
-        foot.Children.Add(_cur.At(col: 1).Vc());
-        foot.VerticalAlignment = VerticalAlignment.Bottom;
-        np.Children.Add(foot.At(row: 3));
-        _npCard = Card("music", "Tocando agora", np);
+        _iconCanvas.Children.Add(_wxIcon);
+        _tempCanvas.Children.Add(_temp);
+        _labelCanvas.Children.Add(_wLabel);
+        _wxTop.Children.Add(_iconCanvas.At(col: 0));
+        _wxTop.Children.Add(_tempCanvas.At(col: 2));
+        for (int i = 0; i < 3; i++) _wxTop.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0) });
+        _wxTop.RowDefinitions.Add(new RowDefinition { Height = new GridLength(0) });
+        _wxTop.HorizontalAlignment = HorizontalAlignment.Center;
 
-        // ---- BATERIA
-        var bat = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        bat.Children.Add(_batNum); bat.Children.Add(_batSub.M(0, 1, 0, 0));
+        _wxCol.Children.Add(_wxTop.At(row: 0));
+        _wxCol.Children.Add(_labelCanvas.At(row: 2));
+        for (int i = 0; i < 3; i++) _wxCol.RowDefinitions.Add(new RowDefinition { Height = new GridLength(0) });
+        _wxCol.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0) });
+
+        _clockGroup.Children.Add(_clockCol.At(col: 0));
+        _clockGroup.Children.Add(_wxDivider.At(col: 2));
+        _clockGroup.Children.Add(_wxCol.At(col: 4));
+        foreach (double w in new[] { 0.0, 10, 1, 10, 0 })
+            _clockGroup.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(w) });
+        _clockGroup.HorizontalAlignment = HorizontalAlignment.Center;
+        _clockGroup.VerticalAlignment = VerticalAlignment.Center;
+        // Sem arredondamento de layout no grupo: centralizar por pixel inteiro jogava o bloco 1 px para um lado
+        // (a sobra da largura era ímpar). O grupo é posicionado em DIP fracionário e os vãos saem iguais.
+        _clockGroup.UseLayoutRounding = false;
+        _clockCol.VerticalAlignment = VerticalAlignment.Center;
+        _wxCol.VerticalAlignment = VerticalAlignment.Center;
+
+        // O palco da referência mede o MESMO tom do cartão (#171716 sobre #171717): quem o separa é a hairline,
+        // não um preenchimento mais claro. Antes ele era um retângulo visivelmente mais claro dentro do cartão.
+        var stage = new Border
+        {
+            Background = Brushes.Transparent, BorderBrush = K.Stroke, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(20), Padding = new Thickness(14, 10, 14, 10), Child = _clockGroup
+        };
+        _clockStage = stage;
+
+        // Sem a faixa da marca: o palco é o cartão inteiro e a altura que o cabeçalho usava fica com a hora e a data.
+        _clockCard = FK.Card(stage);   // respiro padrão do kit
+        // A área útil muda com o tamanho da ilha: a folga das duas colunas é recalculada aqui, não no olho.
+        stage.SizeChanged += (_, _) => FitClock();
+        FitClock();
+
+        // ---- TOCANDO AGORA
+        // Capa à esquerda (alinhada com a faixa de tempo); TODO o resto na coluna da direita: título, espectro,
+        // a linha "01:42 ──●── 05:00" e as cinco ações, distribuídas por igual na largura dessa coluna.
+        _play = FK.RoundButton("\uE768", "Reproduzir/Pausar", () => Svc.Media.PlayPause(), 38, K.Hex("#26FFFFFF"), K.White, 14);
+        _artIcon.Child = Ico.Make("music", 38, K.Muted, 1.2);
+        _artHost.Children.Add(_artIcon);
+        _artHost.Children.Add(_cover);
+        var np = K.Cols("auto", "*");
+        var art = new Border
+        {
+            Width = 168, CornerRadius = new CornerRadius(16), Background = K.CardStrong,
+            VerticalAlignment = VerticalAlignment.Stretch, Child = _artHost
+        };
+        K.RoundClip(art, 15);
+        np.Children.Add(art);
+
+        var info = K.Rows("auto", "*", "auto", "auto");
+        info.Margin = new Thickness(18, 0, 0, 0);
+        var head = new StackPanel();
+        // Título como na referência: caixa alta com tracking e entrelinha apertada (o texto real do produto,
+        // só a apresentação muda). Subtítulo no cinza medido na imagem (#ABABAB → K.Dim).
+        _title.TextWrapping = TextWrapping.Wrap;
+        _title.LineHeight = 17; _title.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        _title.Foreground = K.Fg;
+        _artist.Foreground = K.Dim;
+        head.Children.Add(_title);
+        head.Children.Add(_artist.M(0, 4, 0, 0));
+        // Espectro ao vivo com a cauda esmaecendo à direita (a referência mostra a barra sumindo, não um bloco cheio).
+        var eqMask = new LinearGradientBrush { StartPoint = new Point(0, 0.5), EndPoint = new Point(1, 0.5) };
+        eqMask.GradientStops.Add(new GradientStop(Colors.White, 0));
+        eqMask.GradientStops.Add(new GradientStop(Colors.White, 0.62));
+        eqMask.GradientStops.Add(new GradientStop(Color.FromArgb(0, 255, 255, 255), 1));
+        eqMask.Freeze();
+        _npEq.OpacityMask = eqMask;
+        head.Children.Add(_npEq.M(0, 8, 0, 0));
+        info.Children.Add(head);
+
+        var progRow = K.Cols("auto", "*", "auto");
+        _cur.FontFamily = K.FontMedium; _durT.FontFamily = K.FontMedium;
+        progRow.Children.Add(_cur.Vc());
+        _prog.Height = 14;
+        progRow.Children.Add(_prog.At(col: 1).Vc().M(10, 0, 10, 0));
+        progRow.Children.Add(_durT.At(col: 2).Vc());
+        info.Children.Add(progRow.At(row: 2));
+
+        // Colunas iguais nas pontas e uma coluna AUTO para o play: com cinco colunas `*` a do meio ficava mais
+        // estreita que os 38 px do botão e o canto direito dele era cortado pela célula.
+        var ctl = new Grid();
+        foreach (double width in new[] { 1, 1, 0, 1, 1 })
+            ctl.ColumnDefinitions.Add(width == 0 ? new ColumnDefinition { Width = GridLength.Auto } : new ColumnDefinition());
+        var actions = new UIElement[]
+        {
+            K.IconBtn("\uE8B1", "Aleatório", () => Svc.Media.ToggleShuffle(), 13, 30, 28, K.Muted),
+            K.IconBtn("\uE892", "Anterior", () => Svc.Media.Prev(), 13, 30, 28, K.Fg),
+            _play,
+            K.IconBtn("\uE893", "Próxima", () => Svc.Media.Next(), 13, 30, 28, K.Fg),
+            K.IconBtn("\uE8EE", "Repetir", () => Svc.Media.CycleRepeat(), 13, 30, 28, K.Muted)
+        };
+        for (int i = 0; i < actions.Length; i++)
+        {
+            var a = (FrameworkElement)actions[i];
+            a.HorizontalAlignment = HorizontalAlignment.Center; a.VerticalAlignment = VerticalAlignment.Center;
+            ctl.Children.Add(a.At(col: i));
+        }
+        ctl.Margin = new Thickness(0, K.Gap, 0, 2);
+        info.Children.Add(ctl.At(row: 3));
+        np.Children.Add(info.At(col: 1));
+        // Sem o halo do material: a capa opaca cobre metade dele e a metade visível caía exatamente atrás do
+        // título, virando o retângulo acinzentado que aparecia no texto.
+        _npCard = FK.Card(np, K.Radius, glow: false);
+
+        // ---- BATERIA: número, legenda e ícone formam UM grupo centrado na altura que sobra abaixo do cabeçalho.
+        // A barra de nível saiu (o card é leitura, não gráfico) e, sem ela, o grupo é o próprio conteúdo — assim ele
+        // preenche a altura do cartão em vez de sobrar um vão morto embaixo.
+        var batHead = K.Cols("*", "auto");
+        var batText = new StackPanel();
+        batText.Children.Add(_batNum);
+        batText.Children.Add(_batSub.M(0, 2, 0, 0));
+        batHead.Children.Add(batText);
+        batHead.Children.Add(_batGlyph.At(col: 1).Vc());
+        batHead.VerticalAlignment = VerticalAlignment.Center;
+        var bat = new Grid();
+        bat.Children.Add(batHead);
         var batCard = Card("battery", "Bateria", bat);
 
-        // ---- SOM E LUZ
-        _mute = K.IconBtn("\uE767", "Silenciar", () => { Svc.Audio.Muted = !Svc.Audio.Muted; SyncVol(); }, 12, 22, 22, K.Label);
-        var volRow = K.Cols("22", "*"); volRow.Children.Add(_mute); volRow.Children.Add(_vol.At(col: 1).M(8, 0, 0, 0));
-        _briRow.Children.Add(K.Glyph("\uE706", 12, K.Label)); _briRow.Children.Add(_bri.At(col: 1).M(8, 0, 0, 0));
-        _briRow.Margin = new Thickness(0, 8, 0, 0); _briRow.Visibility = Visibility.Collapsed;
-        var snd = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        snd.Children.Add(volRow); snd.Children.Add(_briRow);
-        var sndCard = Card("volume", "Som e luz", snd);
-        _vol.Changed += v => { Svc.Audio.Volume = (float)v; if (Svc.Audio.Muted && v > 0) Svc.Audio.Muted = false; };
-        _bri.Changed += v => { var d = Svc.Brightness.Devices.FirstOrDefault(); if (d != null) Svc.Brightness.SetBrightness(d, (uint)(d.Min + v * (d.Max - d.Min))); };
+        // ---- SOM E LUZ (linha 2, à direita): sliders lime com o percentual à mostra
+        // Ícone desenhado (o glifo \uE767 saía como um quadrado com X quando a fonte não tinha o desenho).
+        _mute = new Button
+        {
+            Style = K.Ghost, Width = 24, Height = 24, Tag = new CornerRadius(12), ToolTip = "Silenciar",
+            Content = Ico.Make("volume", 13, K.Faint)
+        };
+        FK.Focusable(_mute, "Silenciar");
+        Interaction.Press(_mute);
+        _mute.Click += (_, _) => { Svc.Audio.Muted = !Svc.Audio.Muted; SyncVol(); };
+        // Três faixas: volume, brilho e as pílulas de dispositivo coladas na base (como na referência).
+        var snd = K.Rows("auto", "auto", "*");
+        snd.Children.Add(ControlRow(_mute, "Volume", _vol, _volNum));
+        // Brilho: o MESMO ControlRow do Volume — mesma linha, mesmo realce, mesmo caminho de mouse e clique.
+        // O vão entre as duas linhas mora na célula do grid, não no conteúdo: dentro do conteúdo ele entrava na
+        // caixa do realce e o Brilho ganhava 10 DIP só em cima (era essa a diferença que aparecia no hover).
+        _briRow = ControlRow(Ico.Make("sun", 14, K.Faint, 1.7), "Brilho", _bri, _briNum);
+        _briRow.Margin = new Thickness(0, 10, 0, 0);
+        _briRow.Visibility = Visibility.Collapsed;
+        snd.Children.Add(_briRow.At(row: 1));
+        snd.Children.Add(DeviceBar().At(row: 2));
+        var sndCard = Card("sliders", "Controles", snd, () => IslandWindow.Instance?.OpenPage("system"));
+        _vol.Changed += v => { Svc.Audio.Volume = (float)v; _volNum.Text = $"{Math.Round(v * 100)}%"; if (Svc.Audio.Muted && v > 0) Svc.Audio.Muted = false; };
+        _bri.Changed += v =>
+        {
+            _briNum.Text = $"{Math.Round(v * 100)}%";
+            var d = Svc.Brightness.Devices.FirstOrDefault();
+            if (d != null) Svc.Brightness.SetBrightness(d, (uint)(d.Min + v * (d.Max - d.Min)));
+        };
 
-        // ---- CLIMA
-        var wx = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        _wIconHost.Child = Ico.Make("cloud", 13, K.Label, 1.9);
-        var wxRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 0) };
-        wxRow.Children.Add(_wIconHost);
-        wxRow.Children.Add(_wLabel.Vc());
-        wx.Children.Add(_temp); wx.Children.Add(wxRow); wx.Children.Add(Wrap(_wDays).M(0, 3, 0, 0));
-        var wxCard = Card("cloud", "Clima", wx);
-
-        // ---- AGENDA
-        var ag = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        ag.Children.Add(Wrap(_next)); ag.Children.Add(Wrap(_nextSub).M(0, 3, 0, 0));
-        var agCard = Card("calendar", "Agenda", ag);
+        // ---- AGENDA: o próximo compromisso ocupa o cartão e a data fica ancorada na base, com marcador lime.
+        _next.FontSize = 15; _next.LineHeight = 19; _next.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        _nextSub.FontSize = 11.5;
+        var agFoot = K.Cols("auto", "*");
+        agFoot.Children.Add(new Border { Width = 6, Height = 6, CornerRadius = new CornerRadius(3), Background = K.Accent, VerticalAlignment = VerticalAlignment.Center });
+        agFoot.Children.Add(Wrap(_nextSub).At(col: 1).Vc().M(9, 0, 0, 0));
+        var agText = K.Rows("auto", "*", "auto");
+        agText.Children.Add(Wrap(_next));
+        agText.Children.Add(agFoot.At(row: 2));
+        agText.Margin = new Thickness(0, 8, 0, 0);
+        var agRows = K.Rows("auto", "*");
+        agRows.Children.Add(FK.Header(Ico.Make("calendar", 13, K.Faint, 1.8), "Agenda"));
+        agRows.Children.Add(agText.At(row: 1));
+        // Ícone grande e apagado como marca-d'água: centralizado no cartão inteiro (não encostado na borda direita),
+        // na faixa vazia entre o compromisso e o rodapé.
+        var agIcon = Ico.Make("calendar", 40, K.Faint, 1.1);
+        agIcon.Opacity = 0.5;
+        agIcon.HorizontalAlignment = HorizontalAlignment.Center;
+        agIcon.VerticalAlignment = VerticalAlignment.Center;
+        agIcon.IsHitTestVisible = false;
+        var ag = new Grid();
+        ag.Children.Add(agRows);
+        ag.Children.Add(agIcon);
+        var agCard = FK.Card(ag);
 
         // Os ids seguem os de HomeWidgets ("home." + id). A ordem e a visibilidade vêm de CardCatalog.For("home").
         _ = new MovableCard("home.system", "Sistema", sysCard);
-        _ = new MovableCard("home.clock", "Relógio", _clockCard);
-        _ = new MovableCard("home.nowplaying", "Tocando agora", _npCard, 2);
+        _ = new MovableCard("home.clock", "Relógio e clima", _clockCard);
+        _ = new MovableCard("home.nowplaying", "Tocando agora", _npCard);
         _ = new MovableCard("home.battery", "Bateria", batCard);
-        _ = new MovableCard("home.sound", "Som e luz", sndCard);
-        _ = new MovableCard("home.weather", "Clima", wxCard);
+        _ = new MovableCard("home.sound", "Controles", sndCard);
         _ = new MovableCard("home.agenda", "Agenda", agCard);
 
         // Boas-vindas acima da grade: rolam junto e o cartão some para sempre no "Entendi".
@@ -184,6 +494,149 @@ public sealed class HomePage : PageBase, ICardPage
         return _welcome;
     }
 
+    /// <summary>Faixa inferior do card Controles: um bloco só com Bluetooth e saída de áudio, dividido por um traço
+    /// curto (a referência troca as duas pílulas por esta faixa). Cada metade abre a página Sistema.</summary>
+    UIElement DeviceBar()
+    {
+        // Duas metades iguais, cada célula encostada no próprio lado com o MESMO respiro (12 DIP da borda do
+        // bloco até o ícone, 8 do ícone ao texto): antes as células ficavam centralizadas no próprio quinhão e o
+        // Bluetooth boiava com ~36 DIP de sobra à esquerda, enquanto "Alto-falantes" era cortado à direita.
+        // A coluna do fio tem 12 DIP (o traço fica centrado): sem essa folga, os realces das duas células se
+        // encontravam no meio e cobriam o divisor no estado de hover.
+        var g = K.Cols("1*", "12", "1*");
+        g.Children.Add(DeviceCell("bluetooth", _btFoot, _btState, "Bluetooth · abrir Sistema"));
+        g.Children.Add(new Border { Width = 1, Height = 26, Background = K.Hex("#14FFFFFF"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }.At(col: 1));
+        g.Children.Add(DeviceCell("headphones", _outFoot, _outState, "Saída de áudio · abrir Sistema").At(col: 2));
+        return new Border
+        {
+            // O respiro do hover mora DENTRO de cada célula (DeviceCell): aqui só fica a folga entre o realce e a
+            // borda arredondada do bloco, para ele nunca encostar no canto nem estourar o cartão.
+            Background = K.Inset, CornerRadius = new CornerRadius(14), Padding = new Thickness(11, 4, 11, 4),
+            Child = g, VerticalAlignment = VerticalAlignment.Bottom
+        };
+    }
+
+    /// <summary>Célula da faixa: ícone + nome do aparelho e o estado real logo abaixo. Abre a página Sistema.</summary>
+    static Grid DeviceCell(string icon, TextBlock name, TextBlock state, string tip)
+    {
+        var g = K.Cols("auto", "*");
+        g.HorizontalAlignment = HorizontalAlignment.Left;
+        var ic = Ico.Make(icon, 15, K.Dim, 1.7);
+        ic.VerticalAlignment = VerticalAlignment.Center;
+        g.Children.Add(new Border
+        {
+            Width = 24, Height = 24, CornerRadius = new CornerRadius(12), Background = GlassDot,
+            Child = ic, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0)
+        });
+        var sp = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        // O disco do ícone come 9 DIP: o texto cede o que basta para a pílula não invadir a outra metade.
+        // 76 DIP: com 86 o conteúdo estourava a metade do bloco e os realces de hover se cruzavam no meio.
+        name.MaxWidth = 76; state.MaxWidth = 76;
+        name.TextTrimming = TextTrimming.CharacterEllipsis; state.TextTrimming = TextTrimming.CharacterEllipsis;
+        // Estado vazio não reserva linha: com a linha em branco o nome subia e ficava com o dobro do respiro
+        // embaixo (a leitura no PNG media 3 px em cima e 23 embaixo).
+        state.Visibility = string.IsNullOrWhiteSpace(state.Text) ? Visibility.Collapsed : Visibility.Visible;
+        sp.Children.Add(name); sp.Children.Add(state.M(0, 1, 0, 0));
+        g.Children.Add(sp.At(col: 1));
+        var b = new Button
+        {
+            // O realce não é mais o fundo do próprio botão (ele encostava no ícone e no texto): é uma camada
+            // atrás, que cresce 6 DIP de cada lado SEM mexer no conteúdo.
+            Style = K.Fill, Content = g, Padding = new Thickness(0), Tag = new CornerRadius(12),
+            Background = Brushes.Transparent, ToolTip = tip, Cursor = Cursors.Hand, HorizontalAlignment = HorizontalAlignment.Left
+        };
+        AutomationProperties.SetName(b, tip);
+        Interaction.Press(b);
+        b.Click += (_, _) => IslandWindow.Instance?.OpenPage("system");
+        var hl = new Border
+        {
+            Background = Brushes.Transparent, CornerRadius = new CornerRadius(12),
+            Margin = HoverInset, IsHitTestVisible = false
+        };
+        var cell = new Grid { Background = Brushes.Transparent };
+        cell.Children.Add(hl);
+        cell.Children.Add(b);
+        cell.MouseEnter += (_, _) => hl.Background = K.RowHover;
+        cell.MouseLeave += (_, _) => hl.Background = Brushes.Transparent;
+        if (Shot.ForcedHover) hl.Background = K.RowHover;   // --shot --hover: estado de mouse no PNG
+        return cell;
+    }
+
+    /// <summary>Lê Bluetooth e saída de áudio uma vez ao abrir a página (nada é varrido a cada segundo).</summary>
+    async Task LoadDeviceStripAsync()
+    {
+        try
+        {
+            await Svc.Bluetooth.RefreshAsync();
+            var b = Svc.Bluetooth;
+            var dev = b.RadioOn == true ? b.Devices.FirstOrDefault() : null;
+            _btFoot.Text = dev?.Name ?? (b.RadioOn == true ? "Bluetooth" : "Bluetooth");
+            _btState.Text = b.RadioOn == true
+                ? dev != null ? (dev.Battery is int pct ? $"Conectado · {pct}%" : "Conectado") : "Sem dispositivos"
+                : b.RadioOn == false ? "Desligado" : "Indisponível";
+            Svc.Mixer.Refresh(devices: true);
+            var outName = Svc.Mixer.DeviceName;
+            // "Alto-falantes (Realtek(R) Audio)" não cabe no quinhão: a célula mostra o nome antes do parêntese
+            // (a descrição completa continua no tooltip).
+            int par = outName.IndexOf(" (", StringComparison.Ordinal);
+            _outFoot.Text = Svc.Mixer.HasDevice && outName.Length > 0 ? (par > 2 ? outName[..par] : outName) : "Saída";
+            _outFoot.ToolTip = outName;
+            var def = Svc.Mixer.Devices.FirstOrDefault(d => d.IsDefault);
+            _outState.Text = Svc.Mixer.HasDevice ? (def != null ? "Padrão" : "Ativa") : "Sem saída";
+        }
+        catch (Exception e) { Log.Write(e); }
+    }
+
+    // Geometria do realce de linha: UM conjunto de números para Volume, Brilho e as células de aparelho.
+    // A linha cresce RowBreath em cima/embaixo; o realce cresce 3 DIP por lado a partir dela.
+    static readonly Thickness HoverInset = new(-3, -3, -3, -3);
+    const double HoverRadius = 10, RowBreath = 5;
+    // Altura única da linha. Sem ela, a linha do Volume media 24,4 (o botão de mudo tem 24) e a do Brilho 16,4
+    // (só o slider): mesmo com o mesmo realce, as pílulas de hover saíam com 8 DIP de diferença.
+    const double RowHeight = 26;
+
+    /// <summary>Realce de mouse de uma linha inteira: camada própria atrás do conteúdo. A linha (o padrão) fica
+    /// 5 DIP mais alta em cima e embaixo e o realce cresce só 3 DIP por lado — antes ele ia 8 DIP para fora nas
+    /// laterais e virava uma pílula maior que a própria linha, quase encostando na borda do cartão.</summary>
+    static Grid HoverRow(UIElement content)
+    {
+        var hl = new Border
+        {
+            // O Tag é o que o --dump lê para provar qual camada desenhou o realce (e com que geometria).
+            Background = Brushes.Transparent, CornerRadius = new CornerRadius(HoverRadius),
+            Margin = HoverInset, IsHitTestVisible = false, Tag = "hover-row"
+        };
+        var g = new Grid { Background = Brushes.Transparent, Margin = new Thickness(0, RowBreath, 0, RowBreath) };
+        g.Children.Add(hl);
+        g.Children.Add(content);
+        g.MouseEnter += (_, _) => hl.Background = K.RowHover;
+        g.MouseLeave += (_, _) => hl.Background = Brushes.Transparent;
+        // --shot --hover: estado de mouse no PNG. A linha escondida (Brilho sem monitor) não pinta realce — era
+        // dela a tira solta que aparecia embaixo do Volume nos renders.
+        if (Shot.ForcedHover && content.Visibility == Visibility.Visible) hl.Background = K.RowHover;
+        return g;
+    }
+
+    /// <summary>Linha de controle COMPLETA: a linha (LevelRow) e o realce de mouse (HoverRow) montados pelo mesmo
+    /// caminho. Volume e Brilho chamam esta função — não existem duas construções que possam divergir.</summary>
+    static Grid ControlRow(UIElement icon, string label, PillSlider s, TextBlock num)
+        => HoverRow(LevelRow(icon, label, s, num));
+
+    /// <summary>Linha de controle: ícone, rótulo, slider e o percentual (mesma coluna em todas as linhas).</summary>
+    static Grid LevelRow(UIElement icon, string label, PillSlider s, TextBlock num)
+    {
+        var g = K.Cols("22", "auto", "*", "38");
+        g.MinHeight = RowHeight;
+        ((FrameworkElement)icon).VerticalAlignment = VerticalAlignment.Center;
+        g.Children.Add(icon);
+        // Rótulo em cinza e sem negrito, como na referência: o valor em branco é quem carrega o peso.
+        g.Children.Add(K.T(label, 12, K.Dim).At(col: 1).Vc().M(8, 0, 8, 0));
+        g.Children.Add(s.At(col: 2).Vc());
+        num.HorizontalAlignment = HorizontalAlignment.Right;
+        g.Children.Add(num.At(col: 3).Vc());
+        return g;
+    }
+
     /// <summary>Linha com 3 itens igualmente espaçados.</summary>
     sealed class UniformGrid3
     {
@@ -192,18 +645,96 @@ public sealed class HomePage : PageBase, ICardPage
         public void Add(UIElement e) { Host.ColumnDefinitions.Add(new ColumnDefinition()); Grid.SetColumn(e, _n++); Host.Children.Add(e); }
     }
 
-    static Border Card(string glyph, string title, UIElement body)
+    static Border Card(string glyph, string title, UIElement body, Action? open = null)
     {
         var g = K.Rows("auto", "*");
-        g.Children.Add(FK.Header(Ico.Make(glyph, 12, K.Label, 1.9), title));
+        if (open == null)
+            g.Children.Add(FK.Header(Ico.Make(glyph, 13, K.Faint, 1.8), title));
+        else
+        {
+            // Cabeçalho com o chevron da referência: leva à página correspondente.
+            var head = K.Cols("*", "auto");
+            head.Children.Add(FK.Header(Ico.Make(glyph, 13, K.Faint, 1.8), title));
+            head.Children.Add(MoreBtn(open).At(col: 1).Vc());
+            g.Children.Add(head);
+        }
         g.Children.Add(body.At(row: 1));
         // Conteúdo logo abaixo do título (antes ficava centralizado e se afastava quando a linha esticava).
         var fe = (FrameworkElement)body;
         fe.Margin = new Thickness(0, 8, 0, 0);
         if (body is StackPanel) fe.VerticalAlignment = VerticalAlignment.Top;
-        var c = FK.Card(g, 18);
-        c.Padding = new Thickness(16, 12, 16, 10);
-        return c;
+        // Halo de topo, raio e respiro vêm do FK.Card: um material só para o app inteiro.
+        return FK.Card(g);
+    }
+
+    /// <summary>"›" discreto no canto do painel (mesmo que o card inteiro já é arrastável — o clique é só do botão).</summary>
+    static Button MoreBtn(Action click)
+    {
+        var b = new Button
+        {
+            Style = K.Ghost, Width = 26, Height = 22, Tag = new CornerRadius(11), Cursor = Cursors.Hand,
+            Content = Ico.Make("chevron-right", 14, K.Faint, 1.7), ToolTip = "Abrir Sistema"
+        };
+        AutomationProperties.SetName(b, "Abrir Sistema");
+        Interaction.Press(b);
+        b.Click += (_, _) => click();
+        return b;
+    }
+
+    /// <summary>Medida do cartão para o harness --shot: os vãos da TINTA contra a área útil do palco, em DIP.</summary>
+    public string ShotClockReport(FrameworkElement root)
+    {
+        if (_clockStage == null) return "clock: n/a";
+        try
+        {
+            var s = _clockStage.TransformToAncestor(root).TransformBounds(new Rect(0, 0, _clockStage.ActualWidth, _clockStage.ActualHeight));
+            double inL = s.Left + _clockStage.BorderThickness.Left + _clockStage.Padding.Left;
+            double inR = s.Right - _clockStage.BorderThickness.Right - _clockStage.Padding.Right;
+            double inT = s.Top + _clockStage.BorderThickness.Top + _clockStage.Padding.Top;
+            double inB = s.Bottom - _clockStage.BorderThickness.Bottom - _clockStage.Padding.Bottom;
+            var gp = _clockGroup.TranslatePoint(new Point(0, 0), root);
+            var cp = _clockCol.TranslatePoint(new Point(0, 0), _clockGroup);
+            var wp = _wxCol.TranslatePoint(new Point(0, 0), _clockGroup);
+            double cw = _clockGroup.ColumnDefinitions[0].Width.Value;
+            double gap = _clockGroup.ColumnDefinitions[1].Width.Value;
+            double wxW = _clockGroup.ColumnDefinitions[4].Width.Value;
+            double groupL = gp.X, groupR = gp.X + cw + 2 * gap + 1 + wxW;
+            double clockTop = gp.Y + cp.Y, clockBot = clockTop + _inkTime.Height + 2 + _inkDate.Height;
+            double topW = _inkIcon.Width + 8 + _inkTemp.Width, rowIcon = Math.Max(_inkIcon.Height, _inkTemp.Height);
+            double wxL = gp.X + wp.X + Math.Min((wxW - topW) / 2, (wxW - _inkLabel.Width) / 2);
+            double wxR = gp.X + wp.X + Math.Max((wxW + topW) / 2, (wxW + _inkLabel.Width) / 2);
+            double wxT = gp.Y + wp.Y, wxB = wxT + rowIcon + 2 + _inkLabel.Height;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            string N(double v) => v.ToString("0.##", inv);
+            Log.Write($"clockrect: use {N(inL)};{N(inT)};{N(inR - inL)};{N(inB - inT)} grupo {N(groupL)};{N(gp.Y)};{N(groupR - groupL)};{N(clockBot - gp.Y)} clima {N(wxL)};{N(wxT)};{N(wxR - wxL)};{N(wxB - wxT)}");
+            return $"clock: use {inR - inL:0.#}x{inB - inT:0.#} gap {gap:0.#} " +
+                   $"| grupo L{groupL - inL:0.00} R{inR - groupR:0.00} T{clockTop - inT:0.00} B{inB - clockBot:0.00} " +
+                   $"| hora {_inkTime.Width:0.#}w centro +{(cw - _inkTime.Width) / 2:0.00}/+{(cw - _inkTime.Width) / 2:0.00} " +
+                   $"| data {_inkDate.Width:0.#}w +{(cw - _inkDate.Width) / 2:0.00}/+{(cw - _inkDate.Width) / 2:0.00} " +
+                   $"| clima {wxR - wxL:0.#}w T{wxT - inT:0.00} B{inB - wxB:0.00} fonte {_when.FontSize:0.#}/{_dateSize0:0.#} " +
+                   $"| coluna {cw:0.#}+{2 * gap + 1:0.#}+{wxW:0.#} " +
+                   $"| geo grupo {_clockGroup.ActualWidth:0.#}x{_clockGroup.ActualHeight:0.#} oy {cp.Y:0.##}/{wp.Y:0.##} col {_clockCol.ActualHeight:0.#}/{_wxCol.ActualHeight:0.#} ink {_inkTime.Height:0.#}/{_inkDate.Height:0.#}/{_inkTemp.Height:0.#}/{_inkLabel.Height:0.#}";
+        }
+        catch (Exception e) { Log.Write(e); return "clock: erro"; }
+    }
+
+    /// <summary>Data fixa só para o harness (--clockdate): prova a data mais longa do ano no cartão.</summary>
+    public void ShotDate(DateTime d)
+    {
+        _shotDate = true;
+        _when.Text = DayLine(d);
+        FitClock();
+    }
+
+    /// <summary>Clima falso só para o harness (--wx): as mesmas caixas que o dado real preenche.</summary>
+    public void ShotWeather(double temp, string label, string icon = "cloud")
+    {
+        _shotWx = true;
+        _temp.Text = $"{Math.Round(temp)}°";
+        _wLabel.Text = label;
+        _iconCanvas.Children.Clear();
+        _iconCanvas.Children.Add(_wxIcon = Ico.Make(icon, 38, K.Faint, 1.5));
+        FitClock();
     }
 
     void OnSettingsChanged()
@@ -218,11 +749,13 @@ public sealed class HomePage : PageBase, ICardPage
         OnMedia(); OnWeather(); OnBattery(); OnNext(); SyncVol(); _tick = 0; Tick();
         _t.Start();
         _ = LoadBrightnessAsync();
+        _ = LoadDeviceStripAsync();
     }
 
     public override void Hidden()
     {
         Svc.Media.Changed -= OnMedia; Svc.Weather.Changed -= OnWeather; Svc.Battery.Changed -= OnBattery; Svc.Calendar.Changed -= OnNext; Svc.Audio.VolumeChanged -= SyncVol;
+        _npEq.Running = false;
         _t.Stop();
     }
 
@@ -235,6 +768,7 @@ public sealed class HomePage : PageBase, ICardPage
             if (d == null || d.Max <= d.Min) { _briRow.Visibility = Visibility.Collapsed; return; }
             _briRow.Visibility = Visibility.Visible;
             _bri.Value = (d.Cur - d.Min) / (double)(d.Max - d.Min);
+            _briNum.Text = $"{Math.Round(_bri.Value * 100)}%";
         }
         catch (Exception e) { Log.Write(e); }
     }
@@ -242,18 +776,22 @@ public sealed class HomePage : PageBase, ICardPage
     void SyncVol()
     {
         _vol.Value = Svc.Audio.Volume;
-        _mute.Content = K.Glyph(Svc.Audio.Muted || Svc.Audio.Volume <= 0.001f ? "\uE74F" : "\uE767", 12, K.Label);
+        _volNum.Text = $"{Math.Round(Svc.Audio.Volume * 100)}%";
+        _mute.Content = Ico.Make(Svc.Audio.Muted || Svc.Audio.Volume <= 0.001f ? "volume-off" : "volume", 13, K.Faint);
     }
 
     void Tick()
     {
         var now = DateTime.Now;
-        _time.Text = now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-        _weekday.Text = Pt.TextInfo.ToTitleCase(now.ToString("dddd", Pt));
-        _date.Text = now.ToString("d 'de' MMMM 'de' yyyy", Pt);
+        _time.Text = now.ToString("HH:mm", CultureInfo.InvariantCulture);
+        // Uma linha só, caixa alta e com o traço de separação da referência.
+        // Cada parte recebe o tracking separadamente: um espaço simples entre duas letras espaçadas fica estreito demais.
+        if (!_shotDate) _when.Text = DayLine(now);
+        FitClock();
         var (p, d) = Svc.Media.Timeline();
         _prog.Value = d > 0 ? p / d : 0;
-        _cur.Text = d > 0 ? $"{K.Fmt(p)} / {K.Fmt(d)}" : K.Fmt(p);
+        _cur.Text = K.Fmt(p);
+        _durT.Text = d > 0 ? K.Fmt(d) : "--:--";
         if (_tick++ % 2 == 0)
         {
             _sys.Sample();
@@ -264,19 +802,37 @@ public sealed class HomePage : PageBase, ICardPage
     void OnMedia()
     {
         var m = Svc.Media;
-        _title.Text = m.HasSession && m.Title.Length > 0 ? m.Title : "Nada tocando";
+        _title.Text = K.Spaced((m.HasSession && m.Title.Length > 0 ? m.Title : "Nada tocando").ToUpper(Pt));
         _artist.Text = m.Artist;
-        _play.Content = K.Glyph(m.Playing ? "\uE769" : "\uE768", 10, K.Ink);
+        _cover.Source = m.Cover;
+        _artIcon.Child = Ico.Make(m.IsVideo ? "video" : "music", 38, K.Muted, 1.2);
+        _play.Content = K.Glyph(m.Playing ? "\uE769" : "\uE768", 10, K.White);
+        // Espectro: só liga com uma sessão de mídia viva (sem sessão não há captura de áudio para mostrar).
+        _npEq.Playing = m.Playing;
+        _npEq.Running = m.HasSession;
+        _npEq.Visibility = m.HasSession ? Visibility.Visible : Visibility.Collapsed;
     }
 
     void OnWeather()
     {
+        if (_shotWx) return;
         var w = Svc.Weather;
-        if (!w.Ok) { _temp.Text = "—"; _wLabel.Text = "Clima indisponível"; _wDays.Text = ""; return; }
+        if (!w.Ok)
+        {
+            _temp.Text = "—"; _wLabel.Text = "Clima indisponível"; _wDays.Text = "";
+            _wxCol.ToolTip = null;
+            FitClock();
+            return;
+        }
         _temp.Text = $"{Math.Round(w.Temp)}°";
         _wLabel.Text = WeatherService.Label(w.Code);
-        _wIconHost.Child = Ico.Make(WeatherService.Icon(w.Code), 13, K.Label, 1.9);
+        _iconCanvas.Children.Clear();
+        _iconCanvas.Children.Add(_wxIcon = Ico.Make(WeatherService.Icon(w.Code), 38, K.Faint, 1.5));
+        // A previsão dos próximos dias continua sendo lida de verdade: sai da linha (a referência mostra só a
+        // temperatura) e fica no tooltip do bloco, para não inventar espaço nem perder o dado.
         _wDays.Text = string.Join("   ", w.Days.Skip(1).Take(2).Select(d => $"{d.Date.ToString("ddd", Pt)} {Math.Round(d.Max)}°/{Math.Round(d.Min)}°"));
+        _wxCol.ToolTip = _wDays.Text;
+        FitClock();
     }
 
     void OnBattery()
@@ -284,6 +840,7 @@ public sealed class HomePage : PageBase, ICardPage
         var b = Svc.Battery;
         _batNum.Text = b.HasBattery ? $"{b.Percent}%" : "—";
         _batSub.Text = b.HasBattery ? (b.Charging ? "carregando" : "na bateria") : "na tomada";
+        _batGlyph.Set(b.HasBattery ? Math.Max(0, b.Percent) : 100, b.HasBattery && b.Charging);
     }
 
     void OnNext()
@@ -304,7 +861,7 @@ public sealed class MediaPage : PageBase
     readonly Image _cover = new() { Stretch = Stretch.UniformToFill };
     // Nome para o leitor de tela: a capa da faixa é informação, não decoração.
     static readonly string CoverName = "Capa do álbum";
-    public override FrameworkElement? Hero => _coverHost;   // recebe o portador que vem do LED/ícone recolhido
+    public override FrameworkElement? Hero => _coverHost;   // recebe o portador que vem do ícone da faixa recolhida
     readonly Grid _coverHost = new();
     // Caixa da capa: a ALTURA acompanha a proporção da arte (ver OnMedia) para a imagem preencher sem faixa nem corte.
     // (montada no construtor: precisa do _coverHost)
@@ -313,11 +870,12 @@ public sealed class MediaPage : PageBase
     readonly Image _bg = new() { Stretch = Stretch.UniformToFill, Opacity = 0.16 };
     readonly TextBlock _title = K.T("Nada tocando", 18, K.Fg, true), _artist = K.Cap("", 10.5, K.Label), _app = K.Cap("", 9, K.Label), _cur = K.T("0:00", 10.5, K.Muted), _dur = K.T("0:00", 10.5, K.Muted);
     // Cor dinâmica da capa: tudo que era violeta agora segue a cor dominante do álbum (com transição suave)
-    readonly SolidColorBrush _acc = new(((SolidColorBrush)K.Violet).Color);
-    readonly GradientStop _g0 = new(Color.FromRgb(0xD0, 0x8C, 0xFF), 0), _g1 = new(Color.FromRgb(0xA8, 0x55, 0xF7), 1);
-    readonly GradientStop _glowStop = new(Color.FromArgb(80, 0xB5, 0x66, 0xFF), 0), _glowEdge = new(Color.FromArgb(0, 0xB5, 0x66, 0xFF), 1);
-    Color _accTarget = ((SolidColorBrush)K.Violet).Color;
-    readonly PillSlider _prog = new PillSlider { ReadOnly = true, Fill = K.White, ShowThumb = true, Height = 16 }.Named("Progresso da música");
+    // Sem capa (ou cor dinâmica desligada): lime da identidade. Com capa, a cor dominante da arte manda.
+    readonly SolidColorBrush _acc = new(((SolidColorBrush)K.Accent).Color);
+    readonly GradientStop _g0 = new(Color.FromRgb(0xA5, 0xF5, 0x2B), 0), _g1 = new(Color.FromRgb(0x8C, 0xCF, 0x25), 1);
+    readonly GradientStop _glowStop = new(Color.FromArgb(30, 0xA5, 0xF5, 0x2B), 0), _glowEdge = new(Color.FromArgb(0, 0xA5, 0xF5, 0x2B), 1);
+    Color _accTarget = ((SolidColorBrush)K.Accent).Color;
+    readonly PillSlider _prog = new PillSlider { ReadOnly = true, Fill = K.AccentGradient, ShowThumb = true, Height = 16 }.Named("Progresso da música");
     readonly EqBars _eq = new(4) { BarWidth = 2.5, Gap = 2, Height = 12 };
     // Letra sincronizada
     readonly LyricsPane _pane = new();
@@ -335,25 +893,29 @@ public sealed class MediaPage : PageBase
 
     public MediaPage()
     {
-        var shell = new Border { Background = K.Surface, BorderBrush = K.CardStroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(24) };
+        // Raio do cartão do kit (era 26, único fora do padrão) e recorte interno = raio − 1 px de borda.
+        var shell = new Border { Background = K.Surface, BorderBrush = K.CardStroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(K.Radius) };
         var inner = new Grid();
-        K.RoundClip(inner, 23);
+        K.RoundClip(inner, K.Radius - 1);
         _prog.Fill = new LinearGradientBrush(new GradientStopCollection { _g0, _g1 }, 0);
         _prog.ThumbBrush = _acc;
         _eq.Fill = _acc;
         inner.Children.Add(new Border { Child = _bg, IsHitTestVisible = false });
         inner.Children.Add(new Border { Background = K.Hex("#E6000000"), IsHitTestVisible = false });
+        // Brilho da capa bem discreto: era um blobo de cor ocupando metade do painel (o acento não vira bloco).
         inner.Children.Add(new System.Windows.Shapes.Ellipse
         {
-            Width = 330, Height = 330, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(-51, 0, 0, 0), IsHitTestVisible = false,
+            Width = 250, Height = 250, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(-40, 0, 0, 0), IsHitTestVisible = false,
             Fill = new RadialGradientBrush(new GradientStopCollection { _glowStop, _glowEdge })
         });
+        // Halo de topo do material (o mesmo de todos os cartões).
+        inner.Children.Add(new System.Windows.Shapes.Rectangle { Fill = K.CardGlow, IsHitTestVisible = false });
         _cur.FontFamily = K.FontMedium; _dur.FontFamily = K.FontMedium;
         System.Windows.Documents.Typography.SetNumeralAlignment(_cur, FontNumeralAlignment.Tabular);
         System.Windows.Documents.Typography.SetNumeralAlignment(_dur, FontNumeralAlignment.Tabular);
 
         var g = K.Cols("auto", "*");
-        g.Margin = new Thickness(26, 18, 26, 18);
+        g.Margin = new Thickness(24, 16, 24, 16);
         _coverBox = new Border
         {
             Width = 176, Height = 176, CornerRadius = new CornerRadius(20), Background = K.CardStrong, Child = _coverHost,
@@ -388,12 +950,12 @@ public sealed class MediaPage : PageBase
 
         _shuffle = K.IconBtn("\uE8B1", "Aleatório", () => Svc.Media.ToggleShuffle(), 13, 34, 30, K.Muted);
         _repeat = K.IconBtn("\uE8EE", "Repetir", () => Svc.Media.CycleRepeat(), 13, 34, 30, K.Muted);
-        _play = FK.RoundButton("\uE768", "Reproduzir/Pausar", () => Svc.Media.PlayPause(), 50, K.White, K.Ink, 18);
+        _play = FK.RoundButton("\uE768", "Reproduzir/Pausar", () => Svc.Media.PlayPause(), 52, K.Hex("#2EFFFFFF"), K.White, 19);
         var ctl = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 10, 0, 0) };
         ctl.Children.Add(_shuffle);
-        ctl.Children.Add(FK.RoundButton("\uE892", "Anterior", () => Svc.Media.Prev(), 40, K.Track, K.Fg, 14).M(8, 0, 0, 0));
-        ctl.Children.Add(_play.M(10, 0, 10, 0));
-        ctl.Children.Add(FK.RoundButton("\uE893", "Próxima", () => Svc.Media.Next(), 40, K.Track, K.Fg, 14).M(0, 0, 8, 0));
+        ctl.Children.Add(FK.RoundButton("\uE892", "Anterior", () => Svc.Media.Prev(), 42, K.Hex("#1AFFFFFF"), K.Fg, 15).M(8, 0, 0, 0));
+        ctl.Children.Add(_play.M(12, 0, 12, 0));
+        ctl.Children.Add(FK.RoundButton("\uE893", "Próxima", () => Svc.Media.Next(), 42, K.Hex("#1AFFFFFF"), K.Fg, 15).M(0, 0, 8, 0));
         ctl.Children.Add(_repeat);
         _ctl = ctl;
         s.Children.Add(ctl);
@@ -412,7 +974,11 @@ public sealed class MediaPage : PageBase
         inner.Children.Add(_lyricsBtn);
         _lt.Tick += (_, _) => SyncLyrics();
         shell.Child = inner;
-        Root.Children.Add(shell);
+        // Mesmo cabeçalho de página das outras telas; o painel do player ocupa o resto.
+        Root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Root.RowDefinitions.Add(new RowDefinition { Height = K.GL("*") });
+        Root.Children.Add(K.PageHead("music", "Mídia"));
+        Root.Children.Add(shell.At(row: 1));
         _t.Tick += (_, _) => Tick();
     }
 
@@ -428,7 +994,7 @@ public sealed class MediaPage : PageBase
     void ApplyAccent(bool animate)
     {
         var m = Svc.Media;
-        var c = Settings.Current.DynamicCoverColor && m.Cover != null ? m.Accent : ((SolidColorBrush)K.Violet).Color;
+        var c = Settings.Current.DynamicCoverColor && m.Cover != null ? m.Accent : ((SolidColorBrush)K.Accent).Color;
         if (c == _accTarget) return;
         _accTarget = c;
         var lite = FK.Lerp(c, Colors.White, 0.28); var dark = FK.Lerp(c, Colors.Black, 0.12);
@@ -519,7 +1085,7 @@ public sealed class MediaPage : PageBase
         _coverIcon.Child = Ico.Make(m.IsVideo ? "video" : "music", 44, K.Muted, 1.2);
         _bg.Source = Settings.Current.MediaBlurBackground ? m.Cover : null;
         _eq.Playing = m.Playing;
-        _play.Content = K.Glyph(m.Playing ? "\uE769" : "\uE768", 18, K.Ink);
+        _play.Content = K.Glyph(m.Playing ? "\uE769" : "\uE768", 19, K.White);
         // Uma atribuição só, com a cor de acento atual (antes o mesmo par era escrito duas vezes: K.Violet e _acc).
         _shuffle.Content = K.Glyph("\uE8B1", 13, m.Shuffle ? _acc : K.Muted); _shuffle.IsEnabled = m.CanShuffle;
         _repeat.Content = K.Glyph(m.Repeat == MediaPlaybackAutoRepeatMode.Track ? "\uE8ED" : "\uE8EE", 13, m.Repeat == MediaPlaybackAutoRepeatMode.None ? K.Muted : _acc);
@@ -538,18 +1104,29 @@ public sealed class InboxPage : PageBase
 {
     readonly StackPanel _list = new();
     readonly TextBlock _count = K.T("", 12, K.Dim);
+    // Estado vazio centralizado na área útil da página (antes era o primeiro item da lista e ficava no topo).
+    readonly StackPanel _empty = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+    readonly TextBlock _emptyStatus = K.T("", 11, K.Faint);
 
     public InboxPage()
     {
         Root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         Root.RowDefinitions.Add(new RowDefinition { Height = K.GL("*") });
-        var head = K.Cols("*", "auto", "auto");
-        head.Children.Add(FK.Header("\uE715", "Notificações"));
-        head.Children.Add(_count.At(col: 1).Vc().M(0, 0, 10, 0));
-        head.Children.Add(K.TextBtn("Limpar tudo", () => Hub.Inbox.Clear()).At(col: 2));
-        head.Margin = new Thickness(2, 0, 2, 8);
-        Root.Children.Add(head);
-        Root.Children.Add(K.Scroll(_list).At(row: 1));
+        var right = new StackPanel { Orientation = Orientation.Horizontal };
+        right.Children.Add(_count.Vc().M(0, 0, 10, 0));
+        right.Children.Add(K.TextBtn("Limpar tudo", () => Hub.Inbox.Clear()).Vc());
+        Root.Children.Add(K.PageHead("bell", "Notificações", null, right));
+
+        _empty.Children.Add(K.Glyph("\uE7F4", 28, K.Dim));
+        var title = K.T("Tudo limpo por aqui.", 14, K.Fg, true);
+        title.HorizontalAlignment = HorizontalAlignment.Center;
+        _empty.Children.Add(title.M(0, 8, 0, 2));
+        _emptyStatus.HorizontalAlignment = HorizontalAlignment.Center;
+        _empty.Children.Add(_emptyStatus);
+        var host = new Grid();
+        host.Children.Add(K.Scroll(_list));
+        host.Children.Add(_empty);
+        Root.Children.Add(host.At(row: 1));
     }
 
     public override void Shown() { Hub.Inbox.CollectionChanged += OnChange; Rebuild(true); }
@@ -560,16 +1137,9 @@ public sealed class InboxPage : PageBase
     {
         _list.Children.Clear();
         _count.Text = Hub.Inbox.Count == 0 ? "" : $"{Hub.Inbox.Count} notificações";
-        if (Hub.Inbox.Count == 0)
-        {
-            var w = Svc.WinNotifs;
-            var emptyBox = new StackPanel { Margin = new Thickness(0, 20, 0, 0), HorizontalAlignment = HorizontalAlignment.Center };
-            emptyBox.Children.Add(K.Glyph("\uE7F4", 28, K.Dim));
-            emptyBox.Children.Add(K.T("Tudo limpo por aqui.", 14, K.Fg, true).M(0, 8, 0, 2));
-            emptyBox.Children.Add(K.T("Notificações do Windows: " + w.Status, 11, K.Faint).M(0, 0, 0, 0));
-            _list.Children.Add(emptyBox);
-            return;
-        }
+        _emptyStatus.Text = "Notificações do Windows: " + Svc.WinNotifs.Status;
+        _empty.Visibility = Hub.Inbox.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (Hub.Inbox.Count == 0) return;
         int i = 0;
         foreach (var grp in Hub.Inbox.GroupBy(x => x.Source).OrderByDescending(g => g.Any(x => x.Important)).ThenByDescending(g => g.Max(x => x.Time)))
         {
@@ -615,11 +1185,11 @@ public sealed class InboxPage : PageBase
         return new Border
         {
             Background = K.Card,
-            CornerRadius = new CornerRadius(14),
+            CornerRadius = new CornerRadius(16),
             BorderBrush = K.CardStroke,
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(12, 10, 10, 10),
-            Margin = new Thickness(0, 0, 0, 5),
+            Padding = new Thickness(14, 11, 10, 11),
+            Margin = new Thickness(0, 0, 0, 6),
             Child = g
         };
     }

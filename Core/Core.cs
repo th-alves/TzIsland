@@ -243,6 +243,28 @@ public static class Settings
             Current.SettingsVersion = 1;
             Save();
         }
+        if (Current.SettingsVersion < 3)
+        {
+            // Redesign "Dark Luxury": o painel passou a seguir a composição da referência
+            // (relógio + clima | sistema na linha 1; player | controles na linha 2). A nova grade depende dessa
+            // ordem, então ela é aplicada uma única vez; depois disso arrastar cartões continua mandando.
+            Current.HomeOrder = new List<string> { "clock", "weather", "system", "nowplaying", "sound", "battery", "agenda" };
+            Current.SettingsVersion = 3;
+            Save();
+        }
+        if (Current.SettingsVersion < 4)
+        {
+            // A composição da referência usa duas linhas de cartões altos e a barra como cápsula flutuante: com
+            // 356 DIP de altura a grade do Início ficava cortada. Também é o formato flutuante (com respiro acima
+            // da ilha), que é o da imagem. Uma vez só: depois disso quem manda é Aparência (tamanho e formato).
+            if (!Current.ManualSize)
+            {
+                Current.ExpandedHeight = Math.Max(Current.ExpandedHeight, 430);
+                Current.Style = IslandStyle.Floating;
+            }
+            Current.SettingsVersion = 4;
+            Save();
+        }
         // Piso do controle proporcional (86% do padrão). Quem já tinha um tamanho menor salvo abria a ilha com o
         // conteúdo cortado e um slider marcando 86% enquanto a ilha continuava pequena.
         if (!Current.ManualSize)
@@ -498,12 +520,13 @@ public static class HomeWidgets
 {
     public static readonly (string Id, string Title)[] All =
     {
-        ("clock", "Relógio"),
+        // Ordem padrão do painel: composição da referência (relógio + clima | sistema; player | controles).
+        // Relógio e clima são um cartão só, como na foto.
+        ("clock", "Relógio e clima"),
         ("system", "Sistema"),
         ("nowplaying", "Tocando agora"),
+        ("sound", "Controles"),
         ("battery", "Bateria"),
-        ("sound", "Som e luz"),
-        ("weather", "Clima"),
         ("agenda", "Agenda"),
     };
 

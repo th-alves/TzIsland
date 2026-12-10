@@ -137,8 +137,9 @@ Comparado ao baseline, uma mudança é aceitável se, na mesma máquina, **no me
 - **trabalho p95** por quadro não passar de **2 ms** (o baseline desta máquina é **0,33 ms**; é o número comparável
   entre máquinas);
 - recolhido **em repouso** terminar com **0 consumidores** e no máximo ~50 quadros por 10 s (transições);
-  ~1280 quadros era o estado antigo, com o LED respirando escondido. Com mídia tocando o espectro conta
-  quadros de propósito — ali o p95 só vale comparado com outra medição também tocando;
+  ~1280 quadros era o estado antigo, com o LED da pílula (já removido) respirando escondido. Com mídia
+  tocando o espectro conta quadros de propósito — ali o p95 só vale comparado com outra medição
+  também tocando;
 - p95 **de abertura** não piorar mais de **10 ms** na mediana de três medições (a variação entre execuções
   é de ~10 ms; valor isolado não serve);
 - o expandido em repouso continua com **0 quadros** sem nada tocando — desenhar parado é regressão de

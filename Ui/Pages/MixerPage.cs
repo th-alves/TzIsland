@@ -16,7 +16,7 @@ sealed class PeakBar : FrameworkElement
     {
         double w = ActualWidth, h = ActualHeight;
         dc.DrawRoundedRectangle(K.Stroke, null, new Rect(0, 0, w, h), h / 2, h / 2);
-        if (_v > 0.005) dc.DrawRoundedRectangle(K.Green, null, new Rect(0, 0, Math.Max(h, _v * w), h), h / 2, h / 2);
+        if (_v > 0.005) dc.DrawRoundedRectangle(K.AccentGradient, null, new Rect(0, 0, Math.Max(h, _v * w), h), h / 2, h / 2);
     }
 }
 
@@ -24,8 +24,8 @@ sealed class PeakBar : FrameworkElement
 sealed class MixerRow : Border
 {
     readonly Border _iconHost = new() { Width = 30, Height = 30, CornerRadius = new CornerRadius(9), Background = K.Track };
-    readonly TextBlock _name = K.T("", 12, K.Fg, true), _pct = K.Num("", 11.5, K.Label);
-    readonly PillSlider _vol = new PillSlider { Fill = K.White, Height = 14 }.Named("Volume do aplicativo");
+    readonly TextBlock _name = K.T("", 13, K.Fg, true), _pct = K.Num("", 11.5, K.Fg);
+    readonly PillSlider _vol = new PillSlider { Fill = K.AccentGradient, Height = 14 }.Named("Volume do aplicativo");
     readonly PeakBar _peak = new() { Margin = new Thickness(0, 3, 0, 0) };
     readonly Button _mute;
     readonly Border _muteIcon = new();
@@ -34,8 +34,9 @@ sealed class MixerRow : Border
     public MixerRow(MixerApp app)
     {
         App = app;
-        CornerRadius = new CornerRadius(14); Padding = new Thickness(10, 8, 8, 8); Margin = new Thickness(0, 0, 0, 6);
-        Background = K.Card; BorderBrush = K.Stroke; BorderThickness = new Thickness(1);
+        // Respiro simétrico (era 14 à esquerda e 12 à direita: o texto ficava 2 DIP fora do eixo dos cartões).
+        CornerRadius = new CornerRadius(20); Padding = new Thickness(14, 10, 14, 10); Margin = new Thickness(0, 0, 0, 8);
+        Background = K.Surface; BorderBrush = K.CardStroke; BorderThickness = new Thickness(1);
 
         var g = K.Cols("40", "*", "40", "34");
         _iconHost.HorizontalAlignment = HorizontalAlignment.Left; _iconHost.VerticalAlignment = VerticalAlignment.Center;
@@ -62,7 +63,7 @@ sealed class MixerRow : Border
             Sync();
         };
         MouseEnter += (_, _) => Background = K.Raised;
-        MouseLeave += (_, _) => Background = K.Card;
+        MouseLeave += (_, _) => Background = K.Surface;
         // Rolar o mouse sobre a linha ajusta o volume de 2 em 2 (Shift = de 10 em 10).
         PreviewMouseWheel += (_, e) =>
         {
@@ -101,7 +102,7 @@ sealed class MixerRow : Border
         _name.Foreground = App.Active ? K.Fg : K.Dim;
         _vol.Value = App.Volume;
         _vol.Opacity = App.Muted ? 0.35 : 1;
-        _pct.Text = App.Muted ? "mudo" : Math.Round(App.Volume * 100).ToString(CultureInfo.InvariantCulture);
+        _pct.Text = App.Muted ? "mudo" : $"{Math.Round(App.Volume * 100)}%";
         _muteIcon.Child = Ico.Make(App.Muted ? "volume-off" : App.Volume < 0.5 ? "volume-low" : "volume", 15, App.Muted ? K.Red : K.Fg, 1.8);
         _mute.ToolTip = App.Muted ? "Ativar som" : "Silenciar";
     }
@@ -119,9 +120,9 @@ public sealed class MixerPage : PageBase
 
     readonly StackPanel _list = new(), _devices = new();
     readonly Dictionary<string, MixerRow> _rows = new();
-    readonly TextBlock _count = K.T("", 11.5, K.Dim), _devName = K.T("", 10.5, K.Muted);
-    readonly PillSlider _master = new PillSlider { Fill = K.White, Height = 14 }.Named("Volume geral");
-    readonly TextBlock _masterNum = K.Num("", 20, K.Fg);
+    readonly TextBlock _count = K.T("", 11.5, K.Muted), _devName = K.T("", 11, K.Muted);
+    readonly PillSlider _master = new PillSlider { Fill = K.AccentGradient, Height = 16 }.Named("Volume geral");
+    readonly TextBlock _masterNum = K.Num("", 28, K.Fg);
     readonly PeakBar _masterPeak = new() { Height = 4, Margin = new Thickness(0, 6, 0, 0) };
     readonly Button _masterMute;
     readonly Border _masterMuteIcon = new();
@@ -136,14 +137,7 @@ public sealed class MixerPage : PageBase
         Root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         Root.RowDefinitions.Add(new RowDefinition { Height = K.GL("*") });
 
-        var head = K.Cols("*", "auto");
-        head.Margin = new Thickness(4, 0, 2, 9);
-        var title = new StackPanel { Orientation = Orientation.Horizontal };
-        title.Children.Add(Ico.Make("sliders", 15, K.Fg, 1.8));
-        title.Children.Add(K.T("Mixer de volume", 13, K.Fg, true).M(8, 0, 0, 0).Vc());
-        head.Children.Add(title);
-        head.Children.Add(_count.At(col: 1).Vc());
-        Root.Children.Add(head);
+        Root.Children.Add(K.PageHead("sliders", "Mixer de volume", null, _count));
 
         var body = K.Cols("*", "236");
 
@@ -162,7 +156,7 @@ public sealed class MixerPage : PageBase
 
         // ---------- Painel geral: volume do sistema + saída
         var side = new StackPanel();
-        side.Children.Add(FK.Header(Ico.Make("volume", 12, K.Label, 1.9), "Geral"));
+        side.Children.Add(FK.Header(Ico.Make("volume", 13, K.Faint, 1.8), "Geral"));
         var mrow = K.Cols("*", "auto"); mrow.Margin = new Thickness(0, 8, 0, 0);
         var mtx = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         mtx.Children.Add(_masterNum);
@@ -174,11 +168,12 @@ public sealed class MixerPage : PageBase
         side.Children.Add(mrow);
         side.Children.Add(_master.M(0, 8, 0, 0));
         side.Children.Add(_masterPeak);
-        side.Children.Add(new Border { Height = 1, Background = K.Stroke, Margin = new Thickness(0, 11, 0, 9) });
-        side.Children.Add(FK.Header(Ico.Make("headphones", 12, K.Label, 1.9), "Saída"));
-        side.Children.Add(_devices.M(0, 6, 0, 0));
+        // Respiro no lugar do traço de separação.
+        side.Children.Add(new Border { Height = 14, Background = Brushes.Transparent, IsHitTestVisible = false });
+        side.Children.Add(FK.Header(Ico.Make("headphones", 13, K.Faint, 1.8), "Saída"));
+        side.Children.Add(_devices.M(0, 8, 0, 0));
 
-        var card = FK.Card(K.Scroll(side), 20); card.Padding = new Thickness(16, 14, 14, 14);
+        var card = FK.Card(K.Scroll(side));
         body.Children.Add(card.At(col: 1));
         Root.Children.Add(body.At(row: 1));
 
@@ -234,6 +229,7 @@ public sealed class MixerPage : PageBase
         }
         int n = apps.Count(a => !a.IsSystem);
         _count.Text = !M.HasDevice ? "" : n == 0 ? "" : n == 1 ? "1 app" : $"{n} apps";
+        _count.Foreground = K.Muted;
         _empty.Visibility = apps.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -260,13 +256,15 @@ public sealed class MixerPage : PageBase
             if (d.IsDefault) g.Children.Add(Ico.Make("check", 13, K.Green, 2.2).At(col: 1).Vc());
             var b = new Border
             {
-                Child = g, Padding = new Thickness(9, 7, 7, 7), CornerRadius = new CornerRadius(10), Margin = new Thickness(0, 0, 0, 4),
-                Background = d.IsDefault ? K.CardStrong : K.Card, Cursor = d.IsDefault ? Cursors.Arrow : Cursors.Hand, ToolTip = d.Name
+                Child = g, Padding = new Thickness(11, 8, 9, 8), CornerRadius = new CornerRadius(12), Margin = new Thickness(0, 0, 0, 6),
+                // O lime fica no check e na borda do item ativo — nunca no fundo inteiro da linha.
+                Background = d.IsDefault ? K.Raised : K.Clear, BorderBrush = d.IsDefault ? K.AccentGlow : K.Stroke,
+                BorderThickness = new Thickness(1), Cursor = d.IsDefault ? Cursors.Arrow : Cursors.Hand, ToolTip = d.Name
             };
             if (!d.IsDefault)
             {
                 b.MouseEnter += (_, _) => b.Background = K.Raised;
-                b.MouseLeave += (_, _) => b.Background = K.Card;
+                b.MouseLeave += (_, _) => b.Background = K.Clear;
                 b.MouseLeftButtonDown += (_, e) =>
                 {
                     e.Handled = true;

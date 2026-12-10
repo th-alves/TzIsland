@@ -1,4 +1,7 @@
 using System.Windows.Interop;
+using System.Windows.Markup;
+using System.Windows.Media.Effects;
+using System.Windows.Shell;
 using Shapes = System.Windows.Shapes;
 
 namespace TzIsland;
@@ -19,67 +22,289 @@ public sealed class SettingsWindow : Window
 
     static AppSettings S => Settings.Current;
 
+    // ---- Régua da moldura, medida na referência (print de 1492 px de largura → janela de 1080 DIP, k = 0,724).
+    const double WindowRadius = 16;      // ref 20 px
+    const double TitleBarH = 46;         // ref 57 px
+    const double SidebarW = 247;         // ref 309 px = 247 DIP
+    const double SidebarRadius = 24;     // ref 30 px
+    const double NavRowH = 32;           // ref 40 px
+    const double NavStep = 52;           // ref: 65 px de passo entre itens
+    const double NavRadius = 10;         // ref 14 px
+    const double NavIcon = 16;           // ref 24 px
+    const double FramePad = 16;          // respiro entre a borda da janela e a sidebar (ref 20 px)
+    const double ContentGap = 24;        // vão entre a sidebar e a coluna de conteúdo (ref 30 px)
+    const double CardGap = 16;           // ref 20 px entre cartões
+
+    static readonly Brush NavOnFill = K.Hex("#1FA5F52B"), NavOnStroke = K.Hex("#8CA5F52B"),
+        SegOnFill = K.Hex("#1FA5F52B"), SegOnStroke = K.Hex("#8CA5F52B"),
+        SegOffFill = K.Hex("#FF131417"), SegOffStroke = K.Hex("#1FFFFFFF"),
+        SideBg = K.Hex("#FF0D0E10"), SideStroke = K.Hex("#14FFFFFF");
+
     readonly Grid _pageHost = new();
-    readonly List<(Button btn, TextBlock glyph, TextBlock label, Func<StackPanel> build)> _nav = new();
+    readonly List<NavItem> _nav = new();
+    IntPtr _hwnd;     // região da janela (canto arredondado): o DWM não arredonda, quem recorta é o app
     int _tab = -1;
+
+    sealed record NavItem(Border Pill, TextBlock Icon, TextBlock Label, Func<StackPanel> Build, Action<bool, bool> Paint);
 
     public SettingsWindow()
     {
         Title = "TzIsland — Configurações";
         Icon = AppIcon.Window();
-        Width = 900; Height = 680; MinWidth = 740; MinHeight = 480;
+        MinWidth = 940; MinHeight = 560;
+        // Cabe na área de trabalho de verdade: a 125% numa tela de 1080p o Windows entrega ~691 DIP de altura, e uma
+        // janela fixa de 720 abria com o pé fora da tela (o cartão "Dimensões" saía cortado no print).
+        // A altura usa o espaço que a área de trabalho tem (até 820): a 125% numa tela de 1080p são ~832 DIP, então
+        // o cartão "Dimensões" termina inteiro acima da dobra — era ele que aparecia cortado no meio do toggle.
+        var wa = SystemParameters.WorkArea;
+        // Referência congelada: janela de 1493×827 px a 125% = 1194×662 DIP.
+        Width = Math.Min(1194, Math.Max(MinWidth, wa.Width - 32));
+        Height = Math.Min(662, Math.Max(MinHeight, wa.Height - 16));
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        // Moldura desenhada por nós: título, logo e botões de janela da referência. O WindowChrome devolve o arrastar
+        // e o redimensionar que o WindowStyle.None tira.
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.CanResize;
+        AllowsTransparency = false;   // janela opaca: com camada em alpha o Windows desliga o ClearType
         Background = K.Bg;
         Foreground = K.Fg;
         FontFamily = K.Font;
         UseLayoutRounding = true;
-        // Mesma nitidez de texto da ilha: a janela é opaca, então o Windows usa ClearType de verdade.
+        SnapsToDevicePixels = true;
+        // Mesma nitidez de texto da ilha: Ideal + ClearType + hinting fixo. Nada de Display em 11,5–28.
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Ideal);
         TextOptions.SetTextRenderingMode(this, TextRenderingMode.ClearType);
         TextOptions.SetTextHintingMode(this, TextHintingMode.Fixed);
+        WindowChrome.SetWindowChrome(this, new WindowChrome
+        {
+            CaptionHeight = TitleBarH,
+            ResizeBorderThickness = new Thickness(6),
+            // Raio zero: o canto é recortado pela região do HWND. Com raio aqui E no DWM, o print mostrava dois
+            // contornos de raios diferentes no mesmo canto.
+            CornerRadius = new CornerRadius(0),
+            GlassFrameThickness = new Thickness(0),
+            UseAeroCaptionButtons = false
+        });
         SourceInitialized += (_, _) =>
         {
-            try { int on = 1; Native.DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, 20, ref on, 4); } catch { }   // barra de título escura
+            try
+            {
+                _hwnd = new WindowInteropHelper(this).Handle;
+                int on = 1, none = unchecked((int)0xFFFFFFFE);
+                Native.DwmSetWindowAttribute(_hwnd, 20, ref on, 4);        // barra de título escura
+                Native.DwmSetWindowAttribute(_hwnd, 34, ref none, 4);      // sem a borda de 1 px do sistema
+                ApplyCorners();
+            }
+            catch { }
         };
+        SizeChanged += (_, _) => ApplyCorners();
+        StateChanged += (_, _) => ApplyCorners();
+        ContentRendered += (_, _) => ApplyCorners();   // último ajuste depois de o DWM compor a janela
 
-        var root = K.Cols("224", "*");
+        // Sidebar + o respiro da moldura: sem a soma o Border encolhia para 204 dentro da própria coluna.
+        var body = K.Cols($"{(int)(SidebarW + FramePad)}", "*");
+        body.Children.Add(Sidebar());
+        _pageHost.Margin = new Thickness(ContentGap, 6, FramePad, 0);
+        body.Children.Add(_pageHost.At(col: 1));
 
-        // ---- Barra lateral
-        var side = new Border { Background = K.Hex("#FF0A0A0B"), BorderBrush = K.Stroke, BorderThickness = new Thickness(0, 0, 1, 0) };
-        var sp = new StackPanel { Margin = new Thickness(14, 22, 14, 14) };
-        var brand = new StackPanel { Margin = new Thickness(8, 0, 0, 18) };
-        brand.Children.Add(K.T("TzIsland", 15, K.Fg, true));
-        brand.Children.Add(K.T("Configurações", 11.5, K.Muted).M(0, 1, 0, 0));
-        sp.Children.Add(brand);
+        var shell = K.Rows("46", "*");
+        shell.Children.Add(TitleBar());
+        shell.Children.Add(body.At(row: 1));
 
-        AddTab(sp, "\uE706", "Aparência", Appearance);
-        AddTab(sp, "\uE713", "Comportamento", Behavior);
-        AddTab(sp, "\uE7C9", "Gestos", Gestures);
-        AddTab(sp, "\uE772", "Módulos", ModulesTab);
-        AddTab(sp, "\uE715", "Notificações", Notifs);
-        AddTab(sp, "\uE71B", "Integrações", Integrations);
-        AddTab(sp, "\uE765", "Atalhos", Hotkeys);
-        AddTab(sp, "\uE72E", "Privacidade", Privacy);
-        AddTab(sp, "\uE9D9", "Diagnóstico", DiagnosticsTab);
-        // Rodapé fixo da barra lateral: redefinir tudo, sempre à vista (antes só no fim de abas específicas).
-        var rg = K.Glyph("\uE777", 14, K.Red); rg.Width = 22; rg.HorizontalAlignment = HorizontalAlignment.Left;
-        var rrow = new StackPanel { Orientation = Orientation.Horizontal };
-        rrow.Children.Add(rg); rrow.Children.Add(K.T("Redefinir configurações", 12.5, K.Red, true).Vc());
-        var resetBtn = new Button { Style = K.Ghost, Content = rrow, Height = 40, Margin = new Thickness(14, 0, 14, 14), Tag = new CornerRadius(12), Padding = new Thickness(12, 0, 8, 0), HorizontalAlignment = HorizontalAlignment.Stretch, ToolTip = "Volta todas as opções ao padrão de fábrica" };
-        FK.Accessible(resetBtn, "Redefinir configurações");
-        resetBtn.Click += (_, _) => ResetAll();
-        var sideGrid = new Grid();
-        sideGrid.RowDefinitions.Add(new RowDefinition());
-        sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        sideGrid.Children.Add(sp);
-        sideGrid.Children.Add(resetBtn.At(row: 1));
-        side.Child = sideGrid;
-        root.Children.Add(side);
-
-        _pageHost.Margin = new Thickness(26, 8, 8, 8);
-        root.Children.Add(_pageHost.At(col: 1));
+        // Base opaca da janela + o único rim da moldura (lime no canto de cima, hairline no resto). O rim NÃO é
+        // mais BorderThickness: 1 DIP a 125% mede 1,25 px e caía em coluna fracionária — era essa a linha picotada.
+        // FrameLine desenha o traço com 1 px FÍSICO, já centrado na coluna de pixel inteira.
+        shell.Margin = new Thickness(1);   // o conteúdo continua 1 DIP adentro, como quando o rim era a borda
+        var root = new Grid { Background = K.Bg };
+        root.Children.Add(shell);
+        // Raio do traço = raio da janela: o eixo do pincel fica em 16 - 0,5 px dentro da forma do DWM, então a
+        // borda externa do traço cai EXATAMENTE no arco recortado (com raio menor ela furava o arco no meio do canto).
+        root.Children.Add(new FrameLine { Stroke = RimEdge(), Radius = WindowRadius, IsHitTestVisible = false });
         Content = root;
         SelectTab(0);
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        Dispatcher.BeginInvoke(ApplyCorners, DispatcherPriority.Loaded);
+    }
+
+    /// <summary>
+    /// Canto redondo pelo DWM (DWMWCP_ROUND), não por região. <c>SetWindowRgn</c> recorta em degraus de 1 pixel e
+    /// era ele que serrilhava o contorno no print; o DWM compõe o arco com antialias na GPU. Também é ele que clipa
+    /// a janela, então a moldura desenhada (Border, raio 16 DIP) deixa de depender do recorte para existir.
+    /// </summary>
+    /// <summary>Traço da moldura em pixel físico. A 125% uma linha de 1 DIP mede 1,25 px e o rasterizador a distribui
+    /// por duas colunas com alfa parcial — é esse picote que o print mostra. Aqui a espessura é 1/DPI e a geometria
+    /// fica no MEIO da primeira coluna de pixel: o traço cobre exatamente uma coluna inteira, reta e alinhada.</summary>
+    sealed class FrameLine : FrameworkElement
+    {
+        public Brush? Stroke { get; init; }
+        public double Radius { get; init; } = 15.5;
+
+        protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
+        {
+            base.OnRenderSizeChanged(sizeInfo);
+            InvalidateVisual();
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            double w = ActualWidth, h = ActualHeight;
+            if (Stroke == null || w <= 2 || h <= 2) return;
+            double t = 1 / VisualTreeHelper.GetDpi(this).DpiScaleX;   // 1 px físico em DIP
+            double half = t / 2;
+            // O raio pedido é o do traço; o desenho precisa do raio do EIXO (raio - meia espessura) para a borda
+            // externa cair na forma da janela.
+            var r = Math.Max(0, Radius - half);
+            dc.DrawRoundedRectangle(null, new Pen(Stroke, t), new Rect(half, half, w - t, h - t), r, r);
+        }
+    }
+
+    void ApplyCorners()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        // Maximizada o Windows não arredonda: o arco cortaria a barra de título encostada na borda da tela.
+        int pref = WindowState == WindowState.Maximized ? 1 : 2;   // 1 = DONOTROUND, 2 = ROUND
+        try { Native.DwmSetWindowAttribute(_hwnd, 33, ref pref, 4); } catch { }
+    }
+
+    /// <summary>Rim da janela: lime suave no canto de cima à esquerda, virando hairline neutra à direita (ref).</summary>
+    static Brush RimEdge()
+    {
+        var g = new LinearGradientBrush(new GradientStopCollection
+        {
+            new GradientStop(Color.FromArgb(0x8C, 0xA5, 0xF5, 0x2B), 0),
+            new GradientStop(Color.FromArgb(0x2E, 0xA5, 0xF5, 0x2B), 0.28),
+            new GradientStop(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF), 0.62),
+            new GradientStop(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF), 1)
+        }, new Point(0, 0), new Point(1, 0.35));
+        g.Freeze();
+        return g;
+    }
+
+    /// <summary>Logo real do app (Assets/icon-256.png, a mesma arte do executável), no recorte arredondado da referência.</summary>
+    static readonly BitmapImage LogoSource = LoadLogo();
+
+    static BitmapImage LoadLogo()
+    {
+        var b = new BitmapImage();
+        b.BeginInit();
+        b.UriSource = new Uri("pack://application:,,,/Assets/icon-256.png");
+        b.CacheOption = BitmapCacheOption.OnLoad;
+        b.EndInit();
+        b.Freeze();
+        return b;
+    }
+
+    internal static FrameworkElement LogoMark(double size, double radius)
+    {
+        var img = new Image { Source = LogoSource, Width = size, Height = size, Stretch = Stretch.Uniform };
+        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+        var tile = new Border
+        {
+            Width = size, Height = size, CornerRadius = new CornerRadius(radius),
+            VerticalAlignment = VerticalAlignment.Center, Child = img
+        };
+        return K.RoundClip(tile, radius);
+    }
+
+    FrameworkElement TitleBar()
+    {
+        var g = K.Cols("auto", "*", "auto", "auto", "auto");
+        var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(FramePad, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        brand.Children.Add(LogoMark(26, 7));
+        brand.Children.Add(K.T("TzIsland — Configurações", 12.8, K.Dim, true).M(12, 0, 0, 0).Vc());
+        g.Children.Add(brand);
+        var max = WinBtn("\uE922", "Maximizar", () => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized);
+        _maxBtn = max;
+        _minBtn = WinBtn("\uE921", "Minimizar", () => WindowState = WindowState.Minimized);
+        _closeBtn = WinBtn("\uE8BB", "Fechar", Close);
+        g.Children.Add(_minBtn.At(col: 2));
+        g.Children.Add(max.At(col: 3));
+        g.Children.Add(_closeBtn.At(col: 4));
+        StateChanged += (_, _) => max.Content = K.Glyph(WindowState == WindowState.Maximized ? "\uE923" : "\uE922", 10, K.Dim);
+        return g;
+    }
+
+    Button? _minBtn, _maxBtn, _closeBtn;
+
+    /// <summary>Botão da barra de título. A caixa é a MESMA do realce (o template do K.Ghost pinta o fundo do
+    /// próprio Border), com canto arredondado e 6 DIP de respiro da moldura — sem isso o realce quadrado encostava
+    /// na borda da janela e passava por cima do arco de 16 DIP do DWM.</summary>
+    static Button WinBtn(string glyph, string tip, Action click)
+    {
+        var b = new Button
+        {
+            Style = K.Ghost, Width = 40, Height = 32, Tag = new CornerRadius(9), ToolTip = tip,
+            Margin = new Thickness(0, 0, 6, 0),
+            Content = K.Glyph(glyph, 10, K.Dim)
+        };
+        FK.Accessible(b, tip);
+        WindowChrome.SetIsHitTestVisibleInChrome(b, true);
+        b.Click += (_, _) => click();
+        return b;
+    }
+
+    FrameworkElement Sidebar()
+    {
+        var side = new Border
+        {
+            Background = SideBg, CornerRadius = new CornerRadius(SidebarRadius),
+            BorderBrush = SideStroke, BorderThickness = new Thickness(1),
+            Margin = new Thickness(FramePad, 6, 0, FramePad)
+        };
+        var grid = K.Rows("auto", "*", "auto");
+
+        // Marca: tile lime com a engrenagem + nome e subtítulo (ref: tile de 51 DIP, nome de 19 px de caixa)
+        var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(18, 18, 14, 16) };
+        var mark = new Border
+        {
+            Width = 51, Height = 51, CornerRadius = new CornerRadius(14),
+            Background = K.Hex("#16A5F52B"), BorderBrush = K.Hex("#3DA5F52B"), BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center, Child = K.Glyph("\uE713", 26, K.Accent)
+        };
+        brand.Children.Add(mark);
+        var names = new StackPanel { Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        var brandName = K.T("TzIsland", 15.2, K.Fg, true);
+        brandName.FontSize = 17.6;   // ref: 22 px de caixa (o Snap pararia em 16)
+        names.Children.Add(brandName);
+        names.Children.Add(K.T("Configurações", 12.8, K.Label).M(0, 2, 0, 0));   // 6,3:1 (K.Muted dava 3,4:1)
+        brand.Children.Add(names);
+        grid.Children.Add(brand);
+
+        var list = new StackPanel { Margin = new Thickness(10, 4, 10, 0) };
+        grid.Children.Add(list.At(row: 1));
+
+        AddTab(list, "\uE706", "Aparência", Appearance);
+        AddTab(list, "\uE713", "Comportamento", Behavior);
+        AddTab(list, "\uE7C9", "Gestos", Gestures);
+        AddTab(list, "\uE772", "Módulos", ModulesTab);
+        AddTab(list, "\uE715", "Notificações", Notifs);
+        AddTab(list, "\uE71B", "Integrações", Integrations);
+        AddTab(list, "\uE765", "Atalhos", Hotkeys);
+        AddTab(list, "\uE72E", "Privacidade", Privacy);
+        AddTab(list, "\uE9D9", "Diagnóstico", DiagnosticsTab);
+
+        // Rodapé: redefinir tudo, separado da lista e dentro da própria caixa com borda (ref).
+        var rg = K.Glyph("\uE777", 14, K.Red).M(0, 0, 10, 0).Vc();
+        var rrow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 3, 0, 0) };
+        rrow.Children.Add(rg);
+        rrow.Children.Add(K.T("Redefinir configurações", 13.6, K.Red, true).Vc());
+        var resetBtn = new Button
+        {
+            Style = K.Ghost, Content = rrow, Height = 56, Margin = new Thickness(12, 16, 12, 18),
+            Tag = new CornerRadius(11), Padding = new Thickness(10, 0, 10, 0),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Background = K.Hex("#14FF5A4E"), BorderBrush = K.Hex("#38FF5A4E"), BorderThickness = new Thickness(1),
+            ToolTip = "Volta todas as opções ao padrão de fábrica"
+        };
+        FK.Accessible(resetBtn, "Redefinir configurações");
+        resetBtn.Click += (_, _) => ResetAll();
+        grid.Children.Add(resetBtn.At(row: 2));
+        side.Child = grid;
+        return side;
     }
 
     void ResetAll()
@@ -92,57 +317,227 @@ public sealed class SettingsWindow : Window
     void AddTab(StackPanel host, string glyph, string title, Func<StackPanel> build)
     {
         int idx = _nav.Count;
-        var g = K.Glyph(glyph, 14, K.Label);
-        g.Width = 22; g.HorizontalAlignment = HorizontalAlignment.Left;
-        var t = K.T(title, 13, K.Label, true);
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Width = 168 };
-        row.Children.Add(g); row.Children.Add(t.Vc());
-        var b = new Button { Style = K.Ghost, Content = row, Height = 40, Margin = new Thickness(0, 0, 0, 4), Tag = new CornerRadius(12), Padding = new Thickness(12, 0, 8, 0), HorizontalAlignment = HorizontalAlignment.Stretch };
-        FK.Accessible(b, title);
-        b.Click += (_, _) => SelectTab(idx);
-        host.Children.Add(b);
-        _nav.Add((b, g, t, build));
-    }
+        var icon = K.Glyph(glyph, NavIcon, K.Label);
+        icon.Width = 22; icon.HorizontalAlignment = HorizontalAlignment.Left;
+        var text = K.Lbl(title, 12.8, K.Dim, true);
+        text.HorizontalAlignment = HorizontalAlignment.Left;
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        row.Children.Add(icon);
+        row.Children.Add(text.M(10, 0, 0, 0.8));
 
-    bool _noFade;
+        var pill = new Border
+        {
+            Height = NavRowH, CornerRadius = new CornerRadius(NavRadius), Padding = new Thickness(12, 0, 10, 0),
+            Margin = new Thickness(0, 0, 0, NavStep - NavRowH), BorderThickness = new Thickness(1), Cursor = Cursors.Hand,
+            Background = K.Clear, BorderBrush = K.Clear, Child = row
+        };
+
+        // Um só caminho de pintura para o estado ativo, o hover e o repouso — o hover é o mesmo K.RowHover
+        // que acabou de ser unificado em Controles.
+        void Paint(bool on, bool hover)
+        {
+            pill.Background = on ? NavOnFill : hover ? K.RowHover : K.Clear;
+            pill.BorderBrush = on ? NavOnStroke : K.Clear;
+            icon.Foreground = on ? K.Accent : hover ? K.Fg : K.Label;
+            text.Foreground = on ? K.Fg : hover ? K.Fg : K.Dim;
+        }
+
+        pill.MouseEnter += (_, _) => Paint(_tab == idx, true);
+        pill.MouseLeave += (_, _) => Paint(_tab == idx, false);
+        pill.MouseLeftButtonUp += (_, e) => { e.Handled = true; SelectTab(idx); };
+        pill.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space) { e.Handled = true; SelectTab(idx); } };
+        FK.Focusable(pill, title);
+        host.Children.Add(pill);
+        _nav.Add(new NavItem(pill, icon, text, build, Paint));
+        Paint(false, false);
+    }
 
     /// <summary>Seleciona uma aba fora do fluxo de clique (modo --shot), sem fade de entrada.</summary>
     public void SelectTabForShot(int i)
     {
-        _noFade = true;
         if (i >= 0 && i < _nav.Count) SelectTab(i);
     }
 
     /// <summary>Rola a aba atual até uma seção fora do fluxo de clique (modo --shot).</summary>
     public void ScrollForShot(double offset)
     {
-        if (_pageHost.Children.Count > 0 && _pageHost.Children[0] is ScrollViewer sv) sv.ScrollToVerticalOffset(offset);
+        var sv = _pageHost.Children.Count > 0 && _pageHost.Children[0] is Grid g
+            ? g.Children.OfType<ScrollViewer>().FirstOrDefault() : null;
+        sv?.ScrollToVerticalOffset(offset);
+    }
+
+    /// <summary>--measure: esconde o véu de fim de rolagem. Ele escurece os últimos 26 DIP da aba e falsearia a
+    /// tinta de um controle que caia ali (o botão "Abrir pasta de dados" aparecia com 4 px de diferença).</summary>
+    public void HideVeilForShot()
+    {
+        if (_pageHost.Children.Count > 0 && _pageHost.Children[0] is Grid g)
+            foreach (var b in g.Children.OfType<Border>()) b.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>--hover no harness: pinta o realce que o mouse pintaria, pela mesma função dos eventos.</summary>
+    public void HoverForShot(string what)
+    {
+        if (what == "nav") { if (_nav.Count > 1) _nav[1].Paint(false, true); }
+        // titlebar: pinta o MESMO fundo do gatilho IsMouseOver do template, no botão de fechar.
+        else if (what == "close" && _closeBtn != null) _closeBtn.Background = K.Hex("#1AFFFFFF");
+        else PaintSegmentHover();
     }
 
     void SelectTab(int i)
     {
         if (i == _tab) return;
         _tab = i;
-        for (int k = 0; k < _nav.Count; k++)
+        for (int k = 0; k < _nav.Count; k++) _nav[k].Paint(k == i, false);
+        ClearCards();
+        var body = _nav[i].Build();
+        FlushCard();
+        body.Children.Insert(0, Head(i));
+        body.Margin = new Thickness(0, 0, 6, 18);
+        // edgeFade:false e sem FadeIn: os dois criam camada/transform sobre o texto, e em 1,25x o ClearType morre
+        // (era o texto com AA cinza e serrilhado do print). A rolagem continua a mesma, com o mesmo teclado/roda.
+        var sv = K.Scroll(body, edgeFade: false);
+        sv.Opacity = 1;
+        // O degradê de fim de rolagem agora é um véu POR CIMA, fora da subárvore do texto: esconde a próxima linha
+        // sem forçar camada (OpacityMask/RenderTransform no conteúdo = ClearType desligado).
+        var host = new Grid();
+        host.Children.Add(sv);
+        var veil = new Border
         {
-            bool on = k == i;
-            _nav[k].btn.Background = on ? K.Raised : K.Clear;
-            _nav[k].glyph.Foreground = on ? K.Accent : K.Label;
-            _nav[k].label.Foreground = on ? K.Fg : K.Label;
-        }
-        var body = _nav[i].build();
-        body.Margin = new Thickness(0, 6, 18, 28);
-        var sv = K.Scroll(body);
+            Height = 26, VerticalAlignment = VerticalAlignment.Bottom, IsHitTestVisible = false,
+            Background = new LinearGradientBrush(Color.FromArgb(0, 8, 9, 11), Color.FromArgb(255, 8, 9, 11), 90),
+            Visibility = Visibility.Collapsed
+        };
+        host.Children.Add(veil);
+        void SyncVeil() => veil.Visibility = sv.ScrollableHeight - sv.VerticalOffset > 1 ? Visibility.Visible : Visibility.Collapsed;
+        sv.ScrollChanged += (_, _) => SyncVeil();
+        sv.SizeChanged += (_, _) => SyncVeil();
         _pageHost.Children.Clear();
-        _pageHost.Children.Add(sv);
-        if (_noFade) sv.Opacity = 1;   // render offscreen (--shot) não tem quadros para o fade
-        else K.FadeIn(sv, 0, 14);
+        _pageHost.Children.Add(host);
+        SyncVeil();
     }
 
-    // ---------------- Componentes ----------------
-    static readonly Dictionary<StackPanel, StackPanel> Cards = new();
+    // ---------------- Cartões ----------------
+
+    /// <summary>Corpo do cartão em construção: é onde Section/Check/Slide escrevem e onde dois sliders seguidos
+    /// se emparelham em duas colunas antes de o cartão ser fechado.</summary>
+    sealed class CardRef
+    {
+        public StackPanel Body = new();
+        public readonly List<Grid> Pairs = new();
+        public Grid? Open;
+        public bool OpenFull;
+    }
+
+    static readonly Dictionary<StackPanel, CardRef> Cards = new();
+    static CardRef? _cur;
+
+    /// <summary>Segmentos desenhados na aba atual: é o alvo do --hover de um controle.</summary>
+    static readonly List<Border> _segments = new();
+
     static StackPanel Panel() => new();
-    static StackPanel Host(StackPanel p) => Cards.TryGetValue(p, out var c) ? c : p;
+    static CardRef? Ref(StackPanel p) => Cards.TryGetValue(p, out var c) ? c : null;
+    static StackPanel Host(StackPanel p) => Ref(p)?.Body ?? p;
+
+    static void ClearCards() { Cards.Clear(); _cur = null; _segments.Clear(); }
+
+    /// <summary>Fecha o cartão atual: um slider sozinho ocupa a largura toda, sem a divisória (como na referência).</summary>
+    static void FlushCard()
+    {
+        if (_cur != null)
+            foreach (var g in _cur.Pairs)
+            {
+                if (g.Children.Count != 2) continue;          // divisória + uma célula = slider único
+                UIElement? div = null, cell = null;
+                foreach (UIElement c in g.Children)
+                {
+                    if (Grid.GetColumn(c) == 1) div = c; else if (Grid.GetColumn(c) == 0) cell = c;
+                }
+                if (div == null || cell is not FrameworkElement f) continue;
+                g.Children.Remove(div);                        // sem vizinho, a divisória não tem o que dividir
+                Grid.SetColumnSpan(f, 3);
+                f.Margin = new Thickness(0);
+            }
+        _cur = null;
+    }
+
+    /// <summary>Coloca um slider no cartão: à direita do anterior, ou numa linha nova com divisória.</summary>
+    static void Place(StackPanel p, FrameworkElement cell)
+    {
+        var info = Ref(p);
+        if (info == null) { Host(p).Children.Add(cell); return; }
+        if (info.Open != null && !info.OpenFull)
+        {
+            Grid.SetColumn(cell, 2);
+            cell.Margin = new Thickness(18, 0, 0, 0);
+            info.Open.Children.Add(cell);
+            info.OpenFull = true;
+            return;
+        }
+        var g = new Grid();
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var div = new Border { Width = 1, Background = K.Stroke, Margin = new Thickness(0, 6, 0, 4) };
+        Grid.SetColumn(div, 1);
+        g.Children.Add(div);
+        Grid.SetColumn(cell, 0);
+        cell.Margin = new Thickness(0, 0, 18, 0);
+        g.Children.Add(cell);
+        info.Open = g;
+        info.OpenFull = false;
+        info.Pairs.Add(g);
+        info.Body.Children.Add(g);
+    }
+
+    /// <summary>Cartão de Configurações: o vidro da ilha (raio 24, CardPad, hairline) com cabeçalho de ícone lime
+    /// e título 11,5/SemiBold — um pouco menor que o rótulo de campo, como na referência.</summary>
+    static Border Card(string title, out StackPanel body)
+    {
+        // Título do cartão → conteúdo: 14 px a 125% (medido na referência).
+        body = new StackPanel { Margin = new Thickness(0, 11.2, 0, 0) };
+        var head = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        head.Children.Add(K.Glyph(IconFor(title), 14, K.Accent).M(0, 0, 8, 0).Vc());
+        head.Children.Add(K.Lbl(title, K.TitleSize, K.Fg, true));
+        var inner = new StackPanel();
+        inner.Children.Add(head);
+        inner.Children.Add(body);
+        return new Border
+        {
+            Background = K.Surface, BorderBrush = K.CardStroke, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(K.Radius), Padding = K.CardPad,
+            Margin = new Thickness(0, 0, 0, CardGap), Child = inner, SnapsToDevicePixels = true
+        };
+    }
+
+    /// <summary>Ícone do cabeçalho, por seção. O glifo é novo; o título é sempre o texto real da seção.</summary>
+    static string IconFor(string section) => section switch
+    {
+        "Estilo da Ilha" => "\uE790",
+        "Opacidade e Intensidade" => "\uE7F4",
+        "Dimensões" => "\uE740",
+        "Posicionamento" => "\uE707",
+        "Efeitos e Fluidez" => "\uE790",
+        "Sons" => "\uE767",
+        "Gestos na ilha recolhida" => "\uE7C9",
+        "Interatividade" => "\uE7C9",
+        "O que a ilha mostra recolhida" => "\uE7F4",
+        "Atualizações" => "\uE777",
+        "Recolher" => "\uE70D",
+        "Janelas e Tela Cheia" => "\uE740",
+        "Energia" => "\uE945",
+        "Integração com o Sistema" => "\uE765",
+        "Módulos Corporativos" => "\uE772",
+        "Cartões da página Início" => "\uE772",
+        "Notificações & Alertas" => "\uE715",
+        "Serviço de Clima" => "\uE707",
+        "Calendários Externos" => "\uE787",
+        "Endpoints de IA Personalizados" => "\uE71B",
+        "Monitoramento de Diretórios" => "\uE8B7",
+        "Atalhos Globais do Sistema" => "\uE765",
+        "Sensores de Privacidade" => "\uE72E",
+        "Armazenamento Local" => "\uE8B7",
+        _ => "\uE713"
+    };
 
     /// <summary>Vidro em uma linha: deixa claro o que a opacidade faz e o que o desfoque faz.</summary>
     static string LookSummary()
@@ -188,12 +583,14 @@ public sealed class SettingsWindow : Window
     static Action SizePair(StackPanel host, string label, Func<double> w, Func<double> h, Action<double, double> set,
         double wMin, double wMax, double hMin, double hMax, Action changed)
     {
-        var g = K.Cols("78", "auto", "auto", "auto", "*");
-        g.Margin = new Thickness(0, 5, 0, 5); g.MinHeight = 32;
-        var l = K.T(label, 12.5, K.Dim); l.VerticalAlignment = VerticalAlignment.Center;
+        // Rótulo na esquerda, valores na borda DIREITA do conteúdo: a linha fica cheia de ponta a ponta. Antes os
+        // campos ficavam presos numa coluna de 78 no canto esquerdo e o resto da linha era vazio.
+        var g = K.Cols("auto", "*", "auto");
+        g.Margin = new Thickness(0, K.GapRow, 0, 0); g.MinHeight = 32;
+        var l = K.T(label, K.LabelSize, K.Dim); l.VerticalAlignment = VerticalAlignment.Center; l.Margin = new Thickness(0, 0, 16, 0);
         var fw = K.NumBox(); var fh = K.NumBox();
         fw.Width = 58; fh.Width = 58; fw.Height = 28; fh.Height = 28; fw.FontSize = 12; fh.FontSize = 12;
-        var x = K.T("×", 11.5, K.Muted); x.Margin = new Thickness(7, 0, 7, 0); x.VerticalAlignment = VerticalAlignment.Center;
+        var x = K.T("×", 11.5, K.Faint); x.Margin = new Thickness(7, 0, 7, 0); x.VerticalAlignment = VerticalAlignment.Center;
         var unit = K.T("px", 11, K.Faint); unit.Margin = new Thickness(9, 0, 0, 0); unit.VerticalAlignment = VerticalAlignment.Center;
         void Show()
         {
@@ -219,11 +616,14 @@ public sealed class SettingsWindow : Window
             f.GotKeyboardFocus += (_, _) => f.SelectAll();
         }
         Show();
+        var vals = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        vals.Children.Add(fw); vals.Children.Add(x); vals.Children.Add(fh); vals.Children.Add(unit);
         g.Children.Add(l);
-        g.Children.Add(fw.At(col: 1).Vc());
-        g.Children.Add(x.At(col: 2));
-        g.Children.Add(fh.At(col: 3).Vc());
-        g.Children.Add(unit.At(col: 4));
+        g.Children.Add(vals.At(col: 2));
         host.Children.Add(g);
         return Show;
     }
@@ -269,27 +669,31 @@ public sealed class SettingsWindow : Window
 
     static void AddRow(StackPanel p, UIElement row)
     {
-        var h = Host(p);
-        if (!ReferenceEquals(h, p) && h.Children.Count > 0)
-            h.Children.Add(new Border { Height = 1, Background = K.Stroke, Margin = new Thickness(0, 0, 0, 0) });
-        h.Children.Add(row);
+        // Uma linha que não é slider fecha o par aberto: um slider depois dela não pode subir para a linha anterior.
+        var info = Ref(p);
+        if (info != null) { info.Open = null; info.OpenFull = false; }
+        Host(p).Children.Add(row);
     }
 
-    static void Section(StackPanel p, string t)
+    static void Section(StackPanel p, string t) => Section(p, t, out _);
+
+    /// <summary>Abre uma seção e devolve o corpo dela, para quem monta as próprias colunas de controles.</summary>
+    static void Section(StackPanel p, string t, out StackPanel body)
     {
-        // Sem bolinha e sem caixa alta: só o rótulo da seção, como nos Ajustes do macOS.
-        var head = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(4, 20, 0, 8) };
-        head.Children.Add(K.T(t, 12, K.Label, true).Vc());
-        p.Children.Add(head);
-        var inner = new StackPanel();
-        p.Children.Add(K.CardBox(inner, 14, new Thickness(16, 2, 16, 2)));
-        Cards[p] = inner;
+        FlushCard();
+        var card = Card(t, out body);
+        p.Children.Add(card);
+        var info = new CardRef { Body = body };
+        Cards[p] = info;
+        _cur = info;
     }
 
     static TextBlock Note(StackPanel p, string t)
     {
+        var info = Ref(p);
+        if (info != null) { info.Open = null; info.OpenFull = false; }
         var n = K.T(t, 11.5, K.Faint);
-        n.TextWrapping = TextWrapping.Wrap; n.TextTrimming = TextTrimming.None; n.Margin = new Thickness(0, 8, 0, 6);
+        n.TextWrapping = TextWrapping.Wrap; n.TextTrimming = TextTrimming.None; n.Margin = new Thickness(0, K.GapLabel, 0, 0);
         Host(p).Children.Add(n);
         return n;
     }
@@ -297,8 +701,8 @@ public sealed class SettingsWindow : Window
     static void Check(StackPanel p, string label, Func<bool> get, Action<bool> set)
     {
         var g = K.Cols("*", "auto");
-        g.Margin = new Thickness(0, 2, 0, 2); g.MinHeight = 44;
-        var l = K.T(label, 13, K.Fg); l.TextWrapping = TextWrapping.Wrap; l.TextTrimming = TextTrimming.None; l.Margin = new Thickness(0, 0, 16, 0);
+        g.Margin = new Thickness(0, K.GapRow, 0, 0); g.MinHeight = 32;
+        var l = K.T(label, K.LabelSize, K.Fg); l.TextWrapping = TextWrapping.Wrap; l.TextTrimming = TextTrimming.None; l.Margin = new Thickness(0, 0, 16, 0);
         g.Children.Add(l.Vc());
         var sw = new SwitchToggle().Named(label); sw.SnapTo(get());
         sw.Toggled += on => { set(on); Settings.Apply(); };
@@ -306,18 +710,52 @@ public sealed class SettingsWindow : Window
         AddRow(p, g);
     }
 
-    /// <summary>Devolve a barra e o campo para quem precisa reexibir o valor atual (ex.: voltar do modo de tamanho livre).</summary>
-    static (PillSlider s, TextBox v) Slide(StackPanel p, string label, double min, double max, Func<double> get, Action<double> set, string fmt = "0", SettingsChange kind = SettingsChange.Layout)
+    // Campo numérico do slider: pílula escura, sem cromo do Windows dentro dela (ref: 70×30 px → 54×24 DIP).
+    static readonly Style PillBoxStyle = (Style)XamlReader.Parse("""
+<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="TextBox">
+  <Setter Property="Background" Value="Transparent"/>
+  <Setter Property="Foreground" Value="White"/>
+  <Setter Property="CaretBrush" Value="White"/>
+  <Setter Property="SelectionBrush" Value="#55FFFFFF"/>
+  <Setter Property="BorderThickness" Value="0"/>
+  <Setter Property="Padding" Value="0"/>
+  <Setter Property="Template">
+    <Setter.Value>
+      <ControlTemplate TargetType="TextBox">
+        <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" Focusable="False" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Hidden"/>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+</Style>
+""");
+
+    static TextBox PillValue(string text) => new()
     {
-        var box = new StackPanel { Margin = new Thickness(0, 10, 0, 10) };
+        Style = PillBoxStyle, Text = text, FontSize = 12, FontFamily = K.FontSemi, FontWeight = FontWeights.SemiBold,
+        TextAlignment = TextAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center, MaxLength = 8
+    };
+
+    static Border PillBox(TextBox t) => new()
+    {
+        Height = 27.2, MinWidth = 48, CornerRadius = new CornerRadius(13.6),
+        Background = K.Hex("#FF141518"), BorderBrush = K.Hex("#1FFFFFFF"), BorderThickness = new Thickness(1),
+        Padding = new Thickness(10, 0, 10, 0), Child = t
+    };
+
+    /// <summary>Devolve o refresh (barra + campo a partir do valor gravado) para quem precisa reexibir o valor
+    /// atual, como ao voltar do modo de tamanho livre.</summary>
+    static Action Slide(StackPanel p, string label, double min, double max, Func<double> get, Action<double> set, string fmt = "0", SettingsChange kind = SettingsChange.Layout)
+    {
+        var box = new StackPanel { Margin = new Thickness(0, K.GapRow, 0, 0) };
         var top = K.Cols("*", "auto");
-        var l = K.T(label, 13, K.Fg); l.TextTrimming = TextTrimming.None; l.TextWrapping = TextWrapping.Wrap; l.Margin = new Thickness(0, 0, 12, 0);
+        var l = K.T(label, K.LabelSize, K.Fg); l.TextTrimming = TextTrimming.None; l.TextWrapping = TextWrapping.Wrap; l.Margin = new Thickness(0, 0, 12, 0);
         // Campo numérico: permite digitar o valor exato em vez de arrastar a barra milimetricamente.
-        var v = K.NumBox(get().ToString(fmt, CultureInfo.InvariantCulture));
-        v.Foreground = K.Fg; v.MaxLength = 8;
-        top.Children.Add(l.Vc()); top.Children.Add(v.At(col: 1).Vc());
+        var v = PillValue(get().ToString(fmt, CultureInfo.InvariantCulture));
+        top.Children.Add(l.Vc()); top.Children.Add(PillBox(v).At(col: 1).Vc());
         box.Children.Add(top);
-        var s = new PillSlider { Value = max > min ? (get() - min) / (max - min) : 0, Margin = new Thickness(0, 6, 0, 0) }.Named(label);
+        // Trilho fino e thumb branco maior, sem halo: é o slider da referência. Os padrões do PillSlider
+        // (usados pela ilha) continuam os mesmos.
+        var s = new PillSlider { Value = max > min ? (get() - min) / (max - min) : 0, Height = 20, TrackHeight = 4, ThumbRadius = 7, Halo = false, ShowThumb = true, Margin = new Thickness(0, 16, 0, 0) }.Named(label);
         var apply = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(70) };
         // Kind tipado: arrastar o slider não reconstrói a barra nem assenta as animações da ilha.
         apply.Tick += (_, _) => { apply.Stop(); Settings.Apply(kind); };
@@ -345,47 +783,106 @@ public sealed class SettingsWindow : Window
         v.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Commit(); e.Handled = true; } };
         v.GotKeyboardFocus += (_, _) => v.SelectAll();
         box.Children.Add(s);
-        AddRow(p, box);
-        return (s, v);
+        Place(p, box);   // dois sliders seguidos dividem a linha; um sozinho ocupa a largura toda
+        return () =>
+        {
+            double val = get();
+            v.Text = val.ToString(fmt, CultureInfo.InvariantCulture);
+            s.Value = max > min ? (val - min) / (max - min) : 0;
+        };
     }
 
-    static void Combo<T>(StackPanel p, string label, (string, T)[] items, Func<T> get, Action<T> set) where T : notnull
+    /// <summary>
+    /// Controle segmentado (uma linha de opções): fundo escuro e hairline no repouso, pílula lime com borda lime no
+    /// item escolhido. Devolve o painel já pintado.
+    /// </summary>
+    static StackPanel Segments<T>(string label, (string, T)[] items, Func<T> get, Action<T> set, Action after) where T : notnull
     {
-        var box = new StackPanel { Margin = new Thickness(0, 12, 0, 6) };
-        var l = K.T(label, 13, K.Fg); l.TextTrimming = TextTrimming.None;
-        box.Children.Add(l);
-        var wrap = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
-        var opts = new List<(Button b, TextBlock t, T v)>();
-        void Paint()
+        var box = new StackPanel();
+        box.Children.Add(K.T(label, K.LabelSize, K.Fg));
+        var wrap = Chips(items, get, set, after);
+        wrap.Margin = new Thickness(0, 14, 0, 0);
+        box.Children.Add(wrap);
+        return box;
+    }
+
+    /// <summary>As pílulas de opção, sem rótulo: é o miolo de <see cref="Segments"/> e serve à linha larga do
+    /// <see cref="Combo"/> (rótulo na esquerda, opções na borda direita do conteúdo).</summary>
+    static WrapPanel Chips<T>((string, T)[] items, Func<T> get, Action<T> set, Action after) where T : notnull
+    {
+        var wrap = new WrapPanel();
+        var opts = new List<(Border b, TextBlock t, T v)>();
+
+        void PaintOne(int i, bool hover)
         {
-            foreach (var o in opts)
-            {
-                bool on = EqualityComparer<T>.Default.Equals(o.v, get());
-                o.b.Background = on ? K.Knob : K.CardStrong;
-                o.t.Foreground = on ? K.Fg : K.Label;
-            }
+            var (b, t, v) = opts[i];
+            bool on = EqualityComparer<T>.Default.Equals(v, get());
+            b.Background = on ? SegOnFill : hover ? K.RowHover : SegOffFill;
+            b.BorderBrush = on ? SegOnStroke : SegOffStroke;
+            t.Foreground = on ? K.Accent : hover ? K.Fg : K.Dim;
         }
+        void Paint() { for (int i = 0; i < opts.Count; i++) PaintOne(i, false); }
+
         foreach (var (text, value) in items)
         {
-            var tb = K.T(text, 12, K.Label, true); tb.TextTrimming = TextTrimming.None;
-            var b = new Button { Style = K.Ghost, Content = tb, Padding = new Thickness(14, 7, 14, 7), Margin = new Thickness(0, 0, 8, 8), Tag = new CornerRadius(10) };
-            FK.Accessible(b, text);
+            // 12/SemiBold: o mesmo corpo dos cabeçalhos, em tamanho que cai em pixel inteiro a 125%.
+            // O rótulo vem de K.Label (caixa de linha fixa, centrada): nenhum padding vertical por chip.
+            var tb = K.Lbl(text, 12, K.Dim, true);
+            var b = new Border
+            {
+                Height = 30, CornerRadius = new CornerRadius(12), Padding = new Thickness(17, 0, 17, 0),
+                Margin = new Thickness(0, 0, 4, 0), BorderThickness = new Thickness(1),
+                Background = SegOffFill, BorderBrush = SegOffStroke, Cursor = Cursors.Hand, Child = tb
+            };
+            int i = opts.Count;
             var val = value;
-            b.Click += (_, _) => { set(val); Paint(); Settings.Apply(); };
-            opts.Add((b, tb, value)); wrap.Children.Add(b);
+            void Pick() { set(val); Paint(); after(); }
+            b.MouseLeftButtonUp += (_, e) => { e.Handled = true; Pick(); };
+            b.MouseEnter += (_, _) => PaintOne(i, true);
+            b.MouseLeave += (_, _) => PaintOne(i, false);
+            b.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space) { e.Handled = true; Pick(); } };
+            FK.Focusable(b, text);
+            opts.Add((b, tb, value));
+            wrap.Children.Add(b);
+            _segments.Add(b);
         }
         Paint();
-        box.Children.Add(wrap);
-        AddRow(p, box);
+        return wrap;
+    }
+
+    /// <summary>--hover num controle: realça o primeiro segmento que não está escolhido (o que o mouse faria).</summary>
+    static void PaintSegmentHover()
+    {
+        foreach (var b in _segments)
+            if (!ReferenceEquals(b.Background, SegOnFill)) { b.Background = K.RowHover; break; }
+    }
+
+    /// <summary>
+    /// Opções numa linha de largura útil: rótulo na esquerda, pílulas encostadas na borda direita do conteúdo.
+    /// Antes o rótulo ficava numa linha e as pílulas em outra, e metade da linha sobrava vazia à direita
+    /// (o print mostrava "Monitor ativo" com o chip no canto esquerdo de uma faixa inteira).
+    /// </summary>
+    static void Combo<T>(StackPanel p, string label, (string, T)[] items, Func<T> get, Action<T> set) where T : notnull
+    {
+        var g = K.Cols("*", "auto");
+        g.Margin = new Thickness(0, K.GapRow, 0, 0); g.MinHeight = 32;
+        var l = K.T(label, K.LabelSize, K.Fg); l.VerticalAlignment = VerticalAlignment.Center;
+        l.TextTrimming = TextTrimming.None; l.Margin = new Thickness(0, 0, 16, 0);
+        g.Children.Add(l);
+        var wrap = Chips(items, get, set, () => Settings.Apply());
+        wrap.HorizontalAlignment = HorizontalAlignment.Right; wrap.VerticalAlignment = VerticalAlignment.Center;
+        wrap.Margin = new Thickness(0, 0, 0, -4);   // os chips já trazem 4 DIP de margem embaixo
+        g.Children.Add(wrap.At(col: 1));
+        AddRow(p, g);
     }
 
     static TextBox Text(StackPanel p, string label, Func<string> get, Action<string> set, bool multiline = false)
     {
-        var box = new StackPanel { Margin = new Thickness(0, 12, 0, 12) };
-        var l = K.T(label, 12.5, K.Dim); l.TextTrimming = TextTrimming.None; l.TextWrapping = TextWrapping.Wrap;
+        var box = new StackPanel { Margin = new Thickness(0, K.GapRow, 0, 0) };
+        var l = K.T(label, K.LabelSize, K.Dim); l.TextTrimming = TextTrimming.None; l.TextWrapping = TextWrapping.Wrap;
         box.Children.Add(l);
         var t = K.Box("", multiline);
-        t.Text = get(); t.Margin = new Thickness(0, 7, 0, 0); t.Padding = new Thickness(12, 9, 12, 9); t.FontSize = 13;
+        t.Text = get(); t.Margin = new Thickness(0, K.GapLabel, 0, 0); t.Padding = new Thickness(12, 9, 12, 9); t.FontSize = 13;
         if (multiline) t.MinHeight = 76;
         t.LostFocus += (_, _) => { set(t.Text); Settings.Apply(); };
         box.Children.Add(t);
@@ -396,7 +893,7 @@ public sealed class SettingsWindow : Window
     static Button Btn(StackPanel p, string text, Action click, bool danger = false)
     {
         var b = BtnLook(text, click, danger);
-        b.Margin = new Thickness(0, 10, 8, 8);
+        b.Margin = new Thickness(0, K.GapGroup, 8, 0);
         Host(p).Children.Add(b);
         return b;
     }
@@ -405,18 +902,23 @@ public sealed class SettingsWindow : Window
     static Button BtnIn(Panel row, string text, Action click, bool danger = false)
     {
         var b = BtnLook(text, click, danger);
-        b.Margin = new Thickness(0, 0, 8, 8);
+        b.Margin = new Thickness(0, 0, 8, 0);
         row.Children.Add(b);
         return b;
     }
 
     static Button BtnLook(string text, Action click, bool danger)
     {
-        var b = K.TextBtn(text, click, false, 12.5);
-        b.Padding = new Thickness(16, 9, 16, 9);
+        // Altura 32 DIP: 40 px a 125% (30 DIP dava 37,5 px e o rótulo caía em meio pixel).
+        var b = K.TextBtn(text, click, false, 12);
+        b.Height = 32; b.Padding = new Thickness(14, 0, 14, 0); b.Tag = new CornerRadius(16);
         b.HorizontalAlignment = HorizontalAlignment.Left;
         b.Background = danger ? K.Hex("#33FF453A") : K.Raised;
-        if (danger) b.Content = K.T(text, 12.5, K.Red, true);
+        // Um só rótulo de linha única para TODO botão de ação: a tinta da Inter cai 2 px acima do centro da
+        // caixa de 32 DIP; a margem de 3,2 DIP (metade em cada lado do centro) a devolve ao meio.
+        var lbl = K.Lbl(text, 13.6, danger ? K.Red : K.Fg, true);
+        lbl.Margin = new Thickness(0, 3.2, 0, 0);
+        b.Content = lbl;
         return b;
     }
 
@@ -427,8 +929,8 @@ public sealed class SettingsWindow : Window
     static void InfoRow(StackPanel p, string label, string value, System.Windows.Media.Brush tone)
     {
         var g = K.Cols("auto", "*");
-        g.Margin = new Thickness(0, 9, 0, 9);
-        var l = K.T(label, 12.5, K.Label);
+        g.Margin = new Thickness(0); g.MinHeight = 36;
+        var l = K.T(label, K.LabelSize, K.Dim);
         l.VerticalAlignment = VerticalAlignment.Center; l.Margin = new Thickness(0, 0, 18, 0);
         g.Children.Add(l);
         var v = K.T(value, 12, tone);
@@ -440,7 +942,7 @@ public sealed class SettingsWindow : Window
     /// <summary>Linha de ações de uma seção: lado a lado, quebrando quando não cabe.</summary>
     static WrapPanel BtnRow(StackPanel p)
     {
-        var w = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
+        var w = new WrapPanel { Margin = new Thickness(0, K.GapGroup, 0, 0) };
         Host(p).Children.Add(w);
         return w;
     }
@@ -452,32 +954,121 @@ public sealed class SettingsWindow : Window
     /// </summary>
     static TextBlock StatusText()
     {
-        var t = K.T("", 11.5, K.Muted);
+        var t = K.T("", 11.5, K.Label);
         t.TextWrapping = TextWrapping.Wrap;
-        t.Margin = new Thickness(0, 2, 0, 4);
+        t.Margin = new Thickness(0, K.GapLabel, 0, 0);
         return t;
+    }
+
+    // ---- Tabela da referência: título da página, subtítulo e cabeçalho de cada cartão ----------------
+
+    static readonly string[] TabTitles =
+        { "Aparência", "Comportamento", "Gestos", "Módulos", "Notificações", "Integrações", "Atalhos", "Privacidade", "Diagnóstico" };
+
+    /// <summary>Subtítulos de uma linha. Não existiam no app: foram escritos neste tom (listados no relato da entrega).</summary>
+    static readonly string[] TabSubs =
+    {
+        "Personalize o visual da sua ilha.",
+        "Como a ilha abre, recolhe e se atualiza.",
+        "O que o mouse e o teclado fazem na ilha recolhida.",
+        "Quais módulos aparecem na ilha e em que ordem.",
+        "O que a ilha avisa e por quanto tempo.",
+        "Serviços externos que alimentam a ilha.",
+        "Teclas que controlam a ilha de qualquer lugar.",
+        "O que o app guarda e o que nunca sai do computador.",
+        "Saúde do app, dados locais e backups."
+    };
+
+    static FrameworkElement Head(int tab)
+    {
+        int i = Math.Clamp(tab, 0, TabTitles.Length - 1);
+        var sp = new StackPanel { Margin = new Thickness(0, 4, 0, 12) };
+        sp.Children.Add(K.T(TabTitles[i], 25.6, K.Fg, true));
+        sp.Children.Add(K.T(TabSubs[i], 12.8, K.Dim).M(0, 6, 0, 0));
+        return sp;
+    }
+
+    /// <summary>Explicação dos três temas: é o texto real que já estava na aba, só mudou de cartão.</summary>
+    const string ThemeHelp = "Liquid Glass: vidro claro, com reflexo no topo e desfoque amplo. Dark Glass: vidro fumê, mais denso e mate, com desfoque curto. Solid Black: preto opaco, sem captura nem desfoque.";
+
+    /// <summary>
+    /// Cartão 1 da referência: formato e tema em duas colunas segmentadas, divisória fina e a prévia viva da ilha à
+    /// direita. Os rótulos e a ajuda são os textos que já existiam; nada foi inventado aqui.
+    /// </summary>
+    void LookCard(StackPanel p)
+    {
+        Section(p, "Estilo da Ilha", out var body);
+
+        var preview = new IslandPreview { Width = 256, Height = 120, VerticalAlignment = VerticalAlignment.Top };
+
+        // Duas colunas iguais (Formato | Tema); a prévia fica FORA desta grade, na coluna própria do contêiner:
+        // com a prévia dentro de uma coluna de 256 e margem de 20, a célula ficava 20 DIP menor que o conteúdo e o
+        // WPF recortava a borda esquerda (CLIP 236x120 num elemento de 256).
+        // Coluna do formato pelo CONTEÚDO (era 224 fixos): os 12 DIP do vão direito da divisória saem da folga que
+        // sobrava à esquerda, e não da coluna do tema, que com 12 a menos jogava "Solid Black" para a 2ª linha.
+        var g = K.Cols("auto", "auto", "*");
+        g.Margin = new Thickness(0, 2, 0, 2);
+
+        var fmt = Segments("Formato da ilha",
+            new[] { ("Clássico", IslandStyle.Classic), ("Flutuante", IslandStyle.Floating) },
+            () => S.Style, v => S.Style = v, () => { Sync(); Settings.Apply(); });
+        // Sem margem própria à direita: o vão entre a pílula e a divisória é só o da divisória (12 DIP), igual ao
+        // do outro lado. Com 20 aqui, o vão da esquerda ficava 21 DIP maior que o da direita.
+        fmt.Margin = new Thickness(0, 2, 0, 0);
+        g.Children.Add(fmt);
+
+        // Divisória vertical da referência: hairline visível sobre o vidro escuro (K.Stroke, 7% de branco, sumia).
+        // Um degrau da escala de cada lado, DENTRO da coluna da divisória: como margem do tema o vão direito comia
+        // a largura das pílulas e "Solid Black" caía para a linha de baixo; sem ele, "Tema da ilha" encostava na linha.
+        // 8 à esquerda porque a última pílula já traz 4 de margem própria: 4 + 8 = 12 DIP de tinta até a linha, igual
+        // ao vão da direita (medido 12 DIP dos dois lados, diferença 0 px a 125%).
+        g.Children.Add(new Border { Width = 1, Background = K.Hex("#2BFFFFFF"), Margin = new Thickness(8, 2, 12, 2) }.At(col: 1));
+
+        var thm = Segments("Tema da ilha",
+            new[] { ("Liquid Glass", IslandLook.LiquidGlass), ("Dark Glass", IslandLook.DarkGlass), ("Solid Black", IslandLook.SolidBlack) },
+            () => S.Look, v => S.Look = v, () => { Sync(); Settings.Apply(); });
+        thm.Margin = new Thickness(0, 2, 0, 0);
+        g.Children.Add(thm.At(col: 2));
+
+        // Coluna da prévia com largura própria (`auto` = 256 + a margem de 20), então nada é recortado.
+        var outer = K.Cols("*", "auto");
+        var left = new StackPanel();
+        left.Children.Add(g);
+
+        // Ajuda logo abaixo das duas colunas, com o mesmo vão do cabeçalho do cartão para as colunas (14,4 DIP):
+        // antes ela caía depois da prévia, 68 DIP abaixo da fileira de pílulas, e o cartão fechava 40 DIP tarde.
+        var help = K.T(ThemeHelp, 12, K.Faint);
+        help.TextWrapping = TextWrapping.Wrap; help.TextTrimming = TextTrimming.None;
+        help.Margin = new Thickness(0, 14.4, 0, 0);
+        left.Children.Add(help);
+        outer.Children.Add(left);
+
+        preview.HorizontalAlignment = HorizontalAlignment.Right;
+        preview.Margin = new Thickness(20, 2, 0, 0);
+        outer.Children.Add(preview.At(col: 1));
+        body.Children.Add(outer);
+
+        void Sync() => preview.Sync(S.Style, S.Look);
+        Sync();
     }
 
     // ---- Tabs ----
     StackPanel Appearance()
     {
         var p = Panel();
-        Section(p, "Estilo da Ilha");
-        Combo(p, "Formato da ilha", new[] { ("Clássico", IslandStyle.Classic), ("Flutuante", IslandStyle.Floating) }, () => S.Style, v => S.Style = v);
-        // Cada tema é um material próprio (ver IslandWindow.ApplyLook): em 100% eles NÃO convergem para o mesmo visual.
+        LookCard(p);
+
+        // Opacidade e desfoque: dois sliders no mesmo cartão, separados pela divisória fina (ref).
+        Section(p, "Opacidade e Intensidade");
         TextBlock? lookNote = null;
-        Combo(p, "Tema da ilha", new[] { ("Liquid Glass", IslandLook.LiquidGlass), ("Dark Glass", IslandLook.DarkGlass), ("Solid Black", IslandLook.SolidBlack) }, () => S.Look, v =>
-        {
-            S.Look = v;
-            if (lookNote != null) lookNote.Text = LookSummary();
-        });
-        Note(p, "Liquid Glass: vidro claro, com reflexo no topo e desfoque amplo. Dark Glass: vidro fumê, mais denso e mate, com desfoque curto. Solid Black: preto opaco, sem captura nem desfoque. A opacidade ajusta cada tema dentro do próprio material.");
-        // Opacidade e desfoque são independentes: a opacidade muda só o quanto o vidro cobre o fundo; o desfoque
-        // muda só o borrão (e o quanto do fundo aparece). Ao arrastar, a ilha abre para o efeito ficar visível.
+        // Cada tema é um material próprio (ver IslandWindow.ApplyLook): em 100% eles NÃO convergem para o mesmo visual.
         void UpdateLook() { if (lookNote != null) lookNote.Text = LookSummary(); Settings.RequestPreview(); }
+        // A opacidade muda só o quanto o vidro cobre o fundo; o desfoque muda só o borrão. Ao arrastar, a ilha
+        // abre para o efeito ficar visível.
         Slide(p, "Opacidade do vidro (%)", 1, 100, () => Math.Round(S.Opacity * 100), v => { S.Opacity = v / 100; UpdateLook(); }, "0", SettingsChange.Look);
         Slide(p, "Intensidade do desfoque", 0, 60, () => S.BlurAmount, v => { S.BlurAmount = v; UpdateLook(); }, "0", SettingsChange.Look);
-        lookNote = Note(p, LookSummary());
+        // A referência congelada mostra só as duas colunas de slider neste cartão: as duas notas saíram daqui.
+        lookNote = null;
 
         Section(p, "Dimensões");
         // Um controle por estado: a ilha cresce em largura e altura na mesma proporção, então o conteúdo nunca
@@ -491,6 +1082,9 @@ public sealed class SettingsWindow : Window
             string warn = FitWarning();
             fitNote.Text = warn;
             fitNote.Foreground = warn.Length > 0 ? K.Orange : K.Faint;
+            // Sem aviso a linha não existe: um TextBlock vazio ainda reserva uma linha e era ele que abria o
+            // buraco entre os campos de tamanho e o interruptor no cartão Dimensões.
+            fitNote.Visibility = warn.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
         // Dois modos, um visível por vez: proporcional (padrão, dois sliders) ou livre (dois campos por estado).
@@ -499,13 +1093,13 @@ public sealed class SettingsWindow : Window
         var free = new StackPanel { Visibility = Visibility.Collapsed };
         Host(p).Children.Add(pct);
         Host(p).Children.Add(free);
-        var exSize = Slide(pct, "Tamanho ao expandir (%)", 86, 118, () => Math.Clamp(S.ExpandedWidth / 760 * 100, 86, 118), v => { SetExpandSize(v); UpdateSize(); });
-        var coSize = Slide(pct, "Tamanho recolhida (%)", 95, 240, () => Math.Clamp(S.CollapsedWidth / 150 * 100, 95, 240), v => { SetCollapsedSize(v); UpdateSize(); });
+        var syncExpanded = Slide(pct, "Tamanho ao expandir (%)", 86, 118, () => Math.Clamp(S.ExpandedWidth / 760 * 100, 86, 118), v => { SetExpandSize(v); UpdateSize(); });
+        var syncCollapsed = Slide(pct, "Tamanho recolhida (%)", 95, 240, () => Math.Clamp(S.CollapsedWidth / 150 * 100, 95, 240), v => { SetCollapsedSize(v); UpdateSize(); });
         sizeNote = Note(pct, SizeSummary());
 
         var modeRow = K.Cols("*", "auto");
-        modeRow.Margin = new Thickness(0, 8, 0, 2); modeRow.MinHeight = 38;
-        var modeLabel = K.T("Ajustar largura e altura separadamente", 13, K.Fg);
+        modeRow.Margin = new Thickness(0, K.GapRow, 0, 0); modeRow.MinHeight = 32;
+        var modeLabel = K.T("Ajustar largura e altura separadamente", K.LabelSize, K.Fg);
         modeLabel.TextWrapping = TextWrapping.Wrap; modeLabel.TextTrimming = TextTrimming.None; modeLabel.Margin = new Thickness(0, 0, 16, 0);
         modeRow.Children.Add(modeLabel.Vc());
         var modeSw = new SwitchToggle().Named("Ajustar largura e altura separadamente"); modeSw.SnapTo(S.ManualSize);
@@ -533,13 +1127,25 @@ public sealed class SettingsWindow : Window
             }
             // Voltou ao proporcional: a barra e o campo refletem o tamanho gravado agora. Sem isto ficavam na
             // posição de quando a aba abriu, enquanto a nota embaixo já mostrava os pixels do modo livre.
-            double ep = Math.Clamp(S.ExpandedWidth / 760 * 100, 86, 118), cp = Math.Clamp(S.CollapsedWidth / 150 * 100, 95, 240);
-            exSize.s.Value = (ep - 86) / 32; exSize.v.Text = Math.Round(ep).ToString("0", CultureInfo.InvariantCulture);
-            coSize.s.Value = (cp - 95) / 145; coSize.v.Text = Math.Round(cp).ToString("0", CultureInfo.InvariantCulture);
+            syncExpanded(); syncCollapsed();
         }
         modeSw.Toggled += on => { S.ManualSize = on; SyncMode(); Settings.Apply(SettingsChange.Layout); };
         SyncMode();
-        Note(p, "O desfoque captura a área atrás da ilha no momento da expansão.");
+
+        // Volta só o que este cartão mostra: tamanho proporcional ou livre. O reset da sidebar volta tudo;
+        // este não repete alinhamento, monitor nem aparência.
+        Btn(p, "Restaurar layout padrão", () =>
+        {
+            if (MessageBox.Show("Voltar o tamanho da ilha ao padrão (760×356 expandida, 150×36 recolhida)?",
+                    "TzIsland", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            var d = new AppSettings();
+            S.ExpandedWidth = d.ExpandedWidth; S.ExpandedHeight = d.ExpandedHeight;
+            S.CollapsedWidth = d.CollapsedWidth; S.CollapsedHeight = d.CollapsedHeight;
+            S.ManualSize = d.ManualSize;
+            modeSw.SnapTo(S.ManualSize);
+            SyncMode();
+            Settings.Apply(SettingsChange.Layout);
+        });
 
         Section(p, "Posicionamento");
         Combo(p, "Alinhamento na tela", new[] { ("Centro", IslandAnchor.TopCenter), ("Esquerda", IslandAnchor.TopLeft), ("Direita", IslandAnchor.TopRight), ("Livre (arrastar)", IslandAnchor.Custom) }, () => S.Anchor, v => S.Anchor = v);
@@ -584,7 +1190,6 @@ public sealed class SettingsWindow : Window
         Slide(p, "Volume dos sons (%)", 5, 100, () => Math.Round(S.SoundVolume * 100), v => S.SoundVolume = v / 100);
         Btn(p, "Testar som", () => { SoundFx.Open(); var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) }; t.Tick += (_, _) => { t.Stop(); SoundFx.Close(); }; t.Start(); });
         Note(p, "Os sons são gerados pelo próprio app (sem arquivos). Só tocam se a opção acima estiver ligada.");
-        Btn(p, "Restaurar layout padrão", () => { var d = new AppSettings(); S.Style = d.Style; S.Look = d.Look; S.Opacity = d.Opacity; S.BlurAmount = d.BlurAmount; S.ExpandedWidth = d.ExpandedWidth; S.ExpandedHeight = d.ExpandedHeight; S.CollapsedWidth = d.CollapsedWidth; S.CollapsedHeight = d.CollapsedHeight; S.ManualSize = d.ManualSize; S.Anchor = IslandAnchor.TopCenter; Settings.Apply(SettingsChange.Layout | SettingsChange.Look); Close(); ShowSingle(); });
         return p;
     }
 
@@ -635,7 +1240,7 @@ public sealed class SettingsWindow : Window
             if (top.Count == 0) Row("Erros", "nenhum nesta sessão", K.Dim);
             foreach (var (sig, n) in top) Row(sig, $"{n}×", K.Dim);
             var last = Diagnostics.Recent(1).FirstOrDefault();
-            if (last != null) Row("Último erro", last.At.ToString("HH:mm:ss"), K.Muted);
+            if (last != null) Row("Último erro", last.At.ToString("HH:mm:ss"), K.Label);
         }
         Refresh();
         Host(p).Children.Add(box);
@@ -740,13 +1345,13 @@ public sealed class SettingsWindow : Window
     public static UIElement GestureRow(string icon, string title, string desc)
     {
         var g = K.Cols("auto", "*");
-        g.Margin = new Thickness(0, 10, 0, 10);
+        g.Margin = new Thickness(0, K.GapRow, 0, 0);
         var ic = new Border { Width = 34, Height = 34, CornerRadius = new CornerRadius(17), Background = K.Raised, Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center, Child = Ico.Make(icon, 16, K.Fg, 1.8) };
         ((FrameworkElement)ic.Child).HorizontalAlignment = HorizontalAlignment.Center; ((FrameworkElement)ic.Child).VerticalAlignment = VerticalAlignment.Center;
         g.Children.Add(ic);
         var t = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        t.Children.Add(K.T(title, 13, K.Fg, true));
-        var d = K.T(desc, 11.5, K.Muted); d.TextWrapping = TextWrapping.Wrap; d.TextTrimming = TextTrimming.None; d.Margin = new Thickness(0, 2, 0, 0);
+        t.Children.Add(K.T(title, K.LabelSize, K.Fg, true));
+        var d = K.T(desc, 12, K.Label); d.TextWrapping = TextWrapping.Wrap; d.TextTrimming = TextTrimming.None; d.Margin = new Thickness(0, 2, 0, 0);
         t.Children.Add(d);
         g.Children.Add(t.At(col: 1));
         return g;
@@ -799,7 +1404,6 @@ public sealed class SettingsWindow : Window
         Check(p, "Avançar fase automaticamente", () => S.AutoStartNextPhase, v => S.AutoStartNextPhase = v);
         Check(p, "Não perturbar durante o foco (segura os banners e entrega um resumo no fim)", () => S.FocusDnd, v => S.FocusDnd = v);
         Note(p, "As notificações continuam chegando ao Inbox; só o banner na ilha fica retido. Alarmes do Timer e o aviso de fim do foco aparecem normalmente.");
-        Btn(p, "Restaurar todas as opções", danger: true, click: () => { if (MessageBox.Show("Deseja restaurar todas as configurações de fábrica?", "TzIsland", MessageBoxButton.YesNo) == MessageBoxResult.Yes) { Settings.Reset(); Close(); ShowSingle(); } });
         return p;
     }
 
@@ -816,7 +1420,9 @@ public sealed class SettingsWindow : Window
         Host(p).Children.Add(PreviewBox("Prévia da barra", preview));
 
         // Os módulos são cartões arrastáveis: a ordem da lista é a ordem da barra (remontada a cada movimento).
-        var tiles = new WrapPanel { Margin = new Thickness(-4, 0, -4, 0) };
+        // Grade de duas colunas iguais que usa a largura útil do cartão (o WrapPanel de largura fixa deixava a
+        // lista no meio do cartão, com ar à direita).
+        var tiles = new Grid { Margin = new Thickness(-4, 0, -4, 0) };
         Host(p).Children.Add(tiles);
         var undoModules = UndoBar();
         Host(p).Children.Add(undoModules.Box);
@@ -825,10 +1431,9 @@ public sealed class SettingsWindow : Window
             var order = Modules.Order().ToList();
             preview.Children.Clear();
             var enabled = order.Where(Settings.Current.IsOn).ToList();
-            if (enabled.Count == 0) preview.Children.Add(K.T("Nenhum módulo ligado — a barra da ilha fica só com a engrenagem.", 11.5, K.Muted));
+            if (enabled.Count == 0) preview.Children.Add(K.T("Nenhum módulo ligado — a barra da ilha fica só com a engrenagem.", 11.5, K.Label));
             foreach (var id in enabled) preview.Children.Add(ModuleChip(id));
-            tiles.Children.Clear();
-            foreach (var id in order) tiles.Children.Add(ModuleTile(id, FillModules));
+            FillTwoColumns(tiles, order, id => ModuleTile(id, FillModules));
         }
         FillModules();
         DragList.Attach(tiles, ModuleDrag, false, DragList.Tint, FillModules,
@@ -845,7 +1450,10 @@ public sealed class SettingsWindow : Window
         var away = Note(p, "");
         away.Visibility = Visibility.Collapsed;
 
-        var homeTiles = new WrapPanel { Margin = new Thickness(-4, 0, 0, 0) };
+        // Grade de 3 colunas iguais, do tamanho da grade real do Início (a mesma da prévia logo acima): os cartões
+        // preenchem a largura útil de ponta a ponta. Antes era um WrapPanel de cartões do tamanho do próprio texto,
+        // que parava em ~743 px de uma largura útil de ~960 e deixava ~220 px vazios à direita das duas linhas.
+        var homeTiles = new Grid { Margin = new Thickness(-4, 0, -4, 0) };
         Host(p).Children.Add(homeTiles);
         var undoHome = UndoBar();
         Host(p).Children.Add(undoHome.Box);
@@ -856,15 +1464,14 @@ public sealed class SettingsWindow : Window
             // outra seção continua na lista (para poder ser desligado), mas não finge fazer parte da grade.
             var inHome = order.Where(id => HomeWidgets.IsOn(id) && HomeWidgets.Section(id) == "home").ToList();
             homePreview.Content = inHome.Count == 0
-                ? K.T("Nenhum cartão no Início — a página fica só com o cabeçalho.", 11.5, K.Muted)
+                ? K.T("Nenhum cartão no Início — a página fica só com o cabeçalho.", 11.5, K.Label)
                 : HomePreview(inHome);
             var elsewhere = order.Where(id => HomeWidgets.Section(id) != "home").ToList();
             away.Text = elsewhere.Count == 0 ? ""
                 : "Fora da grade hoje: " + string.Join(", ", elsewhere.Select(id => HomeWidgets.Title(id) + " (em " + Modules.Title(HomeWidgets.Section(id)) + ")"))
                   + ". A ordem daqui vale quando voltarem para o Início.";
             away.Visibility = elsewhere.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-            homeTiles.Children.Clear();
-            foreach (var id in order) homeTiles.Children.Add(HomeTile(id, FillHome));
+            FillColumns(homeTiles, order, 3, id => HomeTile(id, FillHome));
         }
         FillHome();
         DragList.Attach(homeTiles, HomeDrag, false, DragList.Tint, FillHome,
@@ -877,12 +1484,12 @@ public sealed class SettingsWindow : Window
     static FrameworkElement PreviewBox(string caption, FrameworkElement content)
     {
         var box = new StackPanel();
-        box.Children.Add(K.T(caption, 11, K.Muted, true));
+        box.Children.Add(K.T(caption, 11, K.Label, true));
         box.Children.Add(content);
         return new Border
         {
             Background = K.Card, BorderBrush = K.Stroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(12, 9, 8, 6), Margin = new Thickness(0, 6, 0, 12), Child = box
+            Padding = new Thickness(12, 10, 12, 10), Margin = new Thickness(0, K.GapRow, 0, K.GapGroup), Child = box
         };
     }
 
@@ -965,6 +1572,63 @@ public sealed class SettingsWindow : Window
     }
 
     /// <summary>
+    /// Preenche uma grade de duas colunas iguais, na ordem da lista. Uma célula sozinha na última linha ocupa as
+    /// duas colunas: assim a grade fecha sem buraco à direita (o print mostrava "Ditado" sozinho na coluna esquerda
+    /// e um vão do tamanho de um cartão ao lado).
+    /// </summary>
+    static void FillTwoColumns(Grid g, IReadOnlyList<string> ids, Func<string, FrameworkElement> make)
+    {
+        g.Children.Clear();
+        g.ColumnDefinitions.Clear();
+        g.RowDefinitions.Clear();
+        for (int c = 0; c < 2; c++) g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (int r = 0; r < (ids.Count + 1) / 2; r++) g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        for (int i = 0; i < ids.Count; i++)
+        {
+            var el = make(ids[i]);
+            Grid.SetRow(el, i / 2);
+            Grid.SetColumn(el, i % 2);
+            if (i == ids.Count - 1 && ids.Count % 2 == 1) Grid.SetColumnSpan(el, 2);
+            g.Children.Add(el);
+        }
+    }
+
+    /// <summary>
+    /// Preenche uma grade de <paramref name="cols"/> colunas iguais. Cada cartão ocupa as colunas do próprio tamanho
+    /// (<see cref="MovableCard.ColSpan"/>); se a linha termina com colunas livres, o último cartão da linha cresce até
+    /// a borda — nenhuma linha fica com faixa vazia à direita.
+    /// </summary>
+    static void FillColumns(Grid g, IReadOnlyList<string> ids, int cols, Func<string, FrameworkElement> make)
+    {
+        g.Children.Clear();
+        g.ColumnDefinitions.Clear();
+        g.RowDefinitions.Clear();
+        for (int c = 0; c < cols; c++) g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var placed = new List<(FrameworkElement El, int Row, int Span)>();
+        int row = 0, col = 0;
+        foreach (var id in ids)
+        {
+            var el = make(id);
+            int span = Math.Clamp(CardCatalog.ColSpanOf(id), 1, cols);
+            if (col + span > cols) { row++; col = 0; }
+            if (g.RowDefinitions.Count <= row) g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetRow(el, row); Grid.SetColumn(el, col);
+            if (span > 1) Grid.SetColumnSpan(el, span);
+            placed.Add((el, row, span));
+            g.Children.Add(el);
+            col += span;
+            if (col >= cols) { row++; col = 0; }
+        }
+        foreach (var line in placed.GroupBy(x => x.Row))
+        {
+            int free = cols - line.Sum(x => x.Span);
+            if (free <= 0) continue;
+            var last = line.Last();
+            Grid.SetColumnSpan(last.El, last.Span + free);
+        }
+    }
+
+    /// <summary>
     /// Cartão de um módulo da barra. A ordem se muda arrastando o cartão sobre outro (metade esquerda = antes, direita =
     /// depois); o menu do botão direito repete o movimento sem arrastar. O cartão desligado fica apagado e continua no
     /// lugar, para não pular de posição quando for religado.
@@ -985,18 +1649,21 @@ public sealed class SettingsWindow : Window
         var grip = Ico.Make("grip", 14, K.Faint, 2).M(0, 0, 8, 0).Vc();
         grip.Cursor = Cursors.SizeAll;
         grip.ToolTip = "Arraste para mudar a ordem";
-        var badge = new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(9), Background = K.CardStrong, Margin = new Thickness(0, 0, 10, 0) };
+        var badge = new Border { Width = 24, Height = 24, CornerRadius = new CornerRadius(8), Background = K.CardStrong, Margin = new Thickness(0, 0, 10, 0) };
         badge.Child = glyph;
-        var name = K.T(title, 12, K.Fg, true);
+        var name = K.T(title, 12.8, K.Fg, true);
         name.TextTrimming = TextTrimming.CharacterEllipsis; name.VerticalAlignment = VerticalAlignment.Center;
+        // Tile de 45 px: a tinta cai 3 px abaixo do centro; a margem de 4,8 DIP sobe o texto 3 px.
+        name.Margin = new Thickness(0);
         name.ToolTip = title;
         var sw = new SwitchToggle { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center }.Named(title);
         sw.SnapTo(on);
 
+        // Altura de uma linha de conteúdo (24 do selo + 2 de borda = 26), não 50 DIP para um rótulo de uma linha.
         var tile = new Border
         {
-            Width = 268, CornerRadius = new CornerRadius(12), Background = K.Raised, BorderBrush = K.Stroke,
-            BorderThickness = new Thickness(1), Padding = new Thickness(10, 9, 12, 9), Margin = new Thickness(4),
+            Height = 36, CornerRadius = new CornerRadius(12), Background = K.Raised, BorderBrush = K.Stroke,
+            BorderThickness = new Thickness(1), Padding = new Thickness(10, 0, 12, 0), Margin = new Thickness(4),
             Cursor = Cursors.Hand
         };
         g.Children.Add(grip); g.Children.Add(badge.At(col: 1)); g.Children.Add(name.At(col: 2)); g.Children.Add(sw.At(col: 3));
@@ -1045,7 +1712,7 @@ public sealed class SettingsWindow : Window
     static (Border Box, Action<string, Action> Show) UndoBar()
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var text = K.T("", 11.5, K.Muted);
+        var text = K.T("", 11.5, K.Label);
         text.VerticalAlignment = VerticalAlignment.Center;
         var link = new Button
         {
@@ -1059,7 +1726,7 @@ public sealed class SettingsWindow : Window
         {
             Background = K.Card, BorderBrush = K.Stroke, BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 3, 6, 3),
-            Margin = new Thickness(0, 2, 0, 4), HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, K.GapRow, 0, 0), HorizontalAlignment = HorizontalAlignment.Left,
             Visibility = Visibility.Collapsed, Child = row
         };
         Action? undo = null;
@@ -1166,5 +1833,70 @@ public sealed class SettingsWindow : Window
             { Settings.WipeData(); MessageBox.Show("Dados removidos com sucesso."); }
         });
         return p;
+    }
+}
+
+/// <summary>
+/// Prévia viva da ilha dentro do cartão 1: o formato escolhe a largura da cápsula e o tema escolhe o material
+/// (vidro claro, fumê ou preto opaco). É o mesmo desenho em miniatura — não uma captura de tela.
+/// </summary>
+sealed class IslandPreview : Border
+{
+    readonly Border _pill = new();
+    readonly TextBlock _name;
+
+    public IslandPreview()
+    {
+        CornerRadius = new CornerRadius(14);
+        Background = K.Hex("#FF0B0C0D");
+        BorderBrush = K.Hex("#26A5F52B");
+        BorderThickness = new Thickness(1);
+
+        var grid = new Grid();
+        // Brilho lime de fundo: o painel escuro com luz verde da referência.
+        grid.Children.Add(new Border
+        {
+            Background = new RadialGradientBrush(Color.FromArgb(0x46, 0xA5, 0xF5, 0x2B), Color.FromArgb(0x00, 0xA5, 0xF5, 0x2B)),
+            IsHitTestVisible = false
+        });
+
+        var logo = SettingsWindow.LogoMark(20, 6);
+
+        _name = K.T("TzIsland", 10.5, K.Fg, true).M(6, 0, 0, 0).Vc();
+        var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        left.Children.Add(logo);
+        left.Children.Add(_name);
+
+        var icons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var gl in new[] { "\uE701", "\uE767", "\uE706" })
+            icons.Children.Add(K.Glyph(gl, 9.5, K.Label).M(0, 0, 6, 0).Vc());
+
+        var face = K.Cols("*", "auto");
+        face.Children.Add(left);
+        face.Children.Add(icons.At(col: 1));
+
+        _pill.Height = 34; _pill.CornerRadius = new CornerRadius(17); _pill.BorderThickness = new Thickness(1);
+        _pill.Padding = new Thickness(9, 0, 9, 0);
+        _pill.HorizontalAlignment = HorizontalAlignment.Center; _pill.VerticalAlignment = VerticalAlignment.Center;
+        _pill.Child = face;
+        grid.Children.Add(_pill);
+        Child = grid;
+    }
+
+    public void Sync(IslandStyle style, IslandLook look)
+    {
+        _pill.Width = style == IslandStyle.Floating ? 148 : 186;
+        _pill.Background = look switch
+        {
+            IslandLook.LiquidGlass => K.Hex("#CCF2F4F7"),
+            IslandLook.DarkGlass => K.Hex("#D91A1B1E"),
+            _ => K.Hex("#FF000000")
+        };
+        _pill.BorderBrush = look == IslandLook.SolidBlack ? K.Hex("#28FFFFFF") : K.Hex("#40FFFFFF");
+        _name.Foreground = look == IslandLook.LiquidGlass ? K.Ink : K.Fg;
+        _pill.Effect = look == IslandLook.SolidBlack ? null : new DropShadowEffect
+        {
+            Color = Color.FromRgb(0xA5, 0xF5, 0x2B), BlurRadius = 30, ShadowDepth = 0, Opacity = 0.32
+        };
     }
 }

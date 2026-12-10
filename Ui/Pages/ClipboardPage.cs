@@ -8,6 +8,8 @@ public sealed class ClipboardPage : PageBase
 {
     readonly StackPanel _list = new();
     readonly TextBlock _count = K.T("", 11.5, K.Dim);
+    readonly StackPanel _empty = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+    readonly TextBlock _emptyTitle = K.T("", 14, K.Fg, true), _emptyHint = K.T("", 11.5, K.Faint);
     readonly ChipRow _filter = new(new[] { "Tudo", "Fixados" }, 66, 6);
     bool _onlyPinned;
 
@@ -19,7 +21,7 @@ public sealed class ClipboardPage : PageBase
 
         var head = K.Cols("*", "auto", "auto", "auto");
         head.Margin = new Thickness(2, 0, 2, 8);
-        head.Children.Add(FK.Header(Ico.Make("clipboard", 12, K.Label, 1.8), "ÁREA DE TRANSFERÊNCIA"));
+        head.Children.Add(FK.Header(Ico.Make("clipboard", 13, K.Faint, 1.8), "ÁREA DE TRANSFERÊNCIA"));
         head.Children.Add(_count.At(col: 1).Vc().M(0, 0, 12, 0));
         _filter.HorizontalAlignment = HorizontalAlignment.Right;
         _filter.Picked += i => { _onlyPinned = i == 1; Rebuild(); };
@@ -27,7 +29,19 @@ public sealed class ClipboardPage : PageBase
         head.Children.Add(K.TextBtn("Limpar histórico", () => Svc.Clipboard.ClearUnpinned()).At(col: 3));
         Root.Children.Add(head);
 
-        Root.Children.Add(K.Scroll(_list).At(row: 1));
+        // Vazio centralizado na área útil: a mensagem de estado é um bloco por cima da lista, não o primeiro item dela
+        // (como primeiro item ela ficava colada no topo).
+        var _emptyIcon = Ico.Make("clipboard", 30, K.Muted, 1.4);
+        _emptyIcon.HorizontalAlignment = HorizontalAlignment.Center;
+        _empty.Children.Add(_emptyIcon);
+        _emptyTitle.HorizontalAlignment = HorizontalAlignment.Center;
+        _empty.Children.Add(_emptyTitle.M(0, 10, 0, 2));
+        _emptyHint.HorizontalAlignment = HorizontalAlignment.Center;
+        _empty.Children.Add(_emptyHint);
+        var host = new Grid();
+        host.Children.Add(K.Scroll(_list));
+        host.Children.Add(_empty);
+        Root.Children.Add(host.At(row: 1));
 
         var foot = K.T("Clique copia · duplo clique cola · o alfinete fixa o item (só os fixados ficam salvos no disco)", 10, K.Faint);
         foot.Margin = new Thickness(4, 6, 4, 0); foot.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -48,17 +62,11 @@ public sealed class ClipboardPage : PageBase
         var recent = _onlyPinned ? new List<ClipItem>() : all.Where(x => !x.Pinned).ToList();
         _count.Text = all.Count == 0 ? "" : all.Count == 1 ? "1 item" : $"{all.Count} itens";
 
-        if (pinned.Count == 0 && recent.Count == 0)
-        {
-            var box = new StackPanel { Margin = new Thickness(0, 34, 0, 0), HorizontalAlignment = HorizontalAlignment.Center };
-            var ic = Ico.Make("clipboard", 30, K.Muted, 1.4); ic.HorizontalAlignment = HorizontalAlignment.Center;
-            box.Children.Add(ic);
-            box.Children.Add(K.T(_onlyPinned ? "Nenhum item fixado" : "Nada copiado ainda", 14, K.Fg, true).M(0, 10, 0, 2));
-            var hint = K.T(_onlyPinned ? "Fixe um item com o alfinete para guardá-lo aqui." : "Copie algo (Ctrl+C) e ele aparece aqui.", 11.5, K.Faint);
-            hint.HorizontalAlignment = HorizontalAlignment.Center; box.Children.Add(hint);
-            _list.Children.Add(box);
-            return;
-        }
+        bool empty = pinned.Count == 0 && recent.Count == 0;
+        _emptyTitle.Text = _onlyPinned ? "Nenhum item fixado" : "Nada copiado ainda";
+        _emptyHint.Text = _onlyPinned ? "Fixe um item com o alfinete para guardá-lo aqui." : "Copie algo (Ctrl+C) e ele aparece aqui.";
+        _empty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        if (empty) return;
         Section("FIXADOS", pinned);
         Section("RECENTES", recent);
     }
@@ -67,7 +75,9 @@ public sealed class ClipboardPage : PageBase
     {
         if (items.Count == 0) return;
         _list.Children.Add(K.Cap(title, 9.5, K.Label).M(4, 4, 0, 6));
-        var wrap = new WrapPanel();
+        // FillWrap e não WrapPanel: o WrapPanel contava a margem do ÚLTIMO cartão no fim da linha (4 x 184 = 736
+        // contra 717,6 de largura útil) e jogava o quarto item para baixo com 700 DIP vazios à direita.
+        var wrap = new FillWrap(items.Count);
         foreach (var it in items) wrap.Children.Add(Card(it));
         _list.Children.Add(wrap);
     }
@@ -130,7 +140,7 @@ public sealed class ClipboardPage : PageBase
 
         var card = new Border
         {
-            Width = 176, MinHeight = 82, Margin = new Thickness(0, 0, 8, 8), CornerRadius = new CornerRadius(14), Child = grid, Cursor = Cursors.Hand,
+            MinWidth = 168, MinHeight = 82, CornerRadius = new CornerRadius(14), Child = grid, Cursor = Cursors.Hand,
             Background = K.Card, BorderThickness = new Thickness(1), BorderBrush = it.Pinned ? K.CardStrokeHi : K.CardStroke
         };
         K.RoundClip(grid, 13);
@@ -179,4 +189,50 @@ public sealed class ClipboardPage : PageBase
     }
 
     static bool LooksLikeCode(string s) => s.Contains('{') && s.Contains('}') || s.Contains("=>") || s.Contains(";\n") || s.Contains("</");
+
+    /// <summary>
+    /// Fileira que enche a linha: quantos cartões couberem, cada um dividindo a largura útil por igual. A medida e o
+    /// arranjo usam a mesma conta (colunas, célula e vão), então não sobra nem falta espaço no fim da linha.
+    /// </summary>
+    sealed class FillWrap : Panel
+    {
+        const double Gap = 8, MinItem = 168;
+        readonly int _max;
+        public FillWrap(int max) { _max = Math.Max(1, max); }
+
+        int Columns(double width) => Math.Clamp((int)Math.Floor((width + Gap) / (MinItem + Gap)), 1, _max);
+        double Cell(double width, int cols) => (width - (cols - 1) * Gap) / cols;
+
+        protected override Size MeasureOverride(Size available)
+        {
+            double width = double.IsInfinity(available.Width) ? MinItem : available.Width;
+            int cols = Columns(width);
+            double cell = Cell(width, cols), y = 0, rowH = 0;
+            int inRow = 0;
+            foreach (UIElement c in InternalChildren)
+            {
+                c.Measure(new Size(cell, double.PositiveInfinity));
+                rowH = Math.Max(rowH, c.DesiredSize.Height);
+                if (++inRow == cols) { y += rowH + Gap; rowH = 0; inRow = 0; }
+            }
+            return new Size(width, Math.Max(0, y + rowH));
+        }
+
+        protected override Size ArrangeOverride(Size final)
+        {
+            int cols = Columns(final.Width), n = InternalChildren.Count;
+            double cell = Cell(final.Width, cols), y = 0;
+            for (int start = 0; start < n; start += cols)
+            {
+                int count = Math.Min(cols, n - start);
+                // A altura da linha é a do cartão mais alto dela (as capas variam de altura).
+                double h = 0;
+                for (int i = 0; i < count; i++) h = Math.Max(h, InternalChildren[start + i].DesiredSize.Height);
+                for (int i = 0; i < count; i++)
+                    InternalChildren[start + i].Arrange(new Rect(i * (cell + Gap), y, cell, h));
+                y += h + Gap;
+            }
+            return final;
+        }
+    }
 }

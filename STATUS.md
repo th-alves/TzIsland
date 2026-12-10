@@ -37,7 +37,7 @@ no Windows" não vale mais). A cada push o CI compila, roda os testes de núcleo
 - ⛔ Limites de uso (sessão/semana) por API oficial: não existe para Claude Code/Codex/Cursor; anéis só com dados que você fornecer
 - 🟡 Ícones dos provedores: usamos badges de letra (não embutimos logos de marcas)
 - ✅ Bandeja de arquivos: adicionar, arrastar para fora, abrir, remover sem apagar, ligar/desligar monitoramento
-- ✅ Mirror: seleção de câmera, moldura na **proporção do quadro** (4:3, 16:9…), espelhar ligado/desligado, escolha de resolução/FPS, tela cheia com um clique; abre só quando ligado, fecha ao sair; sem gravação
+- ✅ Mirror: seleção de câmera, moldura na **proporção do quadro** (4:3, 16:9…), espelhar ligado/desligado, resolução numa **lista suspensa** com os formatos do dispositivo (sem ciclar um por clique) e **taxa de quadros** em seletor próprio quando a resolução passa de 30 fps, tela cheia com um clique; abre só quando ligado, fecha ao sair; sem gravação
 - 🟡 Ditado: reconhecimento do Windows (exige "reconhecimento de voz online" ativo); texto vai ao clipboard/colar na janela ativa
 - ✅ Widgets: clima (Open-Meteo), previsão de 3 dias, bateria, música
 - ⛔ Tela de bloqueio: sem API pública; widgets ficam dentro da ilha
@@ -58,12 +58,12 @@ no Windows" não vale mais). A cada push o CI compila, roda os testes de núcleo
 ## Etapa 7 — Configurações, Anotações, LED e recolher
 - ✅ Janela de Configurações refeita: barra lateral, cartões índigo, switches/sliders coral, chips de escolha, barra de título escura
 - ✅ Anotações: lista em cartões (título, prévia, data) com marcador coral, editor maior e rodapé limpo
-- ✅ Pílula recolhida: só um LED pulsando (laranja = ocioso, verde = ativo: foco rodando, mídia tocando, agente de IA, câmera, ditado ou microfone em uso)
+- ✅ Pílula recolhida: só um LED pulsando (laranja = ocioso, verde = ativo: foco rodando, mídia tocando, agente de IA, câmera, ditado ou microfone em uso) — **removido depois:** o LED não existe mais; hoje a pílula recolhida mostra o horário ao centro e a faixa ao vivo (mídia, timer, download ou compromisso) nas bordas
 - ✅ Recolher: causa da demora corrigida (espera dupla de 1,6 s). Novas opções em Comportamento: animação (instantânea/rápida/suave), atraso ao tirar o mouse (ms) e recolher por inatividade
-- 🟡 Os indicadores de microfone/câmera da pílula foram substituídos pelo LED verde; o detalhe continua na página Sistema
+- 🟡 Os indicadores de microfone/câmera da pílula foram substituídos pelo LED verde; o detalhe continua na página Sistema — **hoje a pílula não mostra indicador nenhum** (com o LED fora, mic e câmera só aparecem na página Sistema)
 - 🟡 Largura recolhida padrão agora 150 (use "Restaurar layout padrão")
 ## Etapa 8 — LED à direita, ícones reais, contador e scroll
-- ✅ LED agora no lado direito da pill; brilho por gradiente radial + fade cruzado laranja/verde (o DropShadowEffect reprocessado a cada frame era a causa do engasgo)
+- ✅ LED agora no lado direito da pill; brilho por gradiente radial + fade cruzado laranja/verde (o DropShadowEffect reprocessado a cada frame era a causa do engasgo) — **removido depois:** sem LED, o direito da pílula hoje é o espectro da faixa ao vivo
 - ✅ Contador do Inbox: número centralizado, anel preto, posição fixa no canto do ícone e "pulo" elástico ao mudar
 - ✅ Ícones reais (Ui/BrandIcons.cs): Claude, OpenAI/ChatGPT, Codex, Cursor, Gemini, Ollama, LM Studio — usados nos agentes de IA, no banner de notificação e nos grupos do Inbox; ícone "faísca" próprio na barra de navegação (no lugar do texto "AI")
 - ✅ Scroll reescrito (alvo acumulado + suavização por frame): serve para todas as páginas e para as Configurações

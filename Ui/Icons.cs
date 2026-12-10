@@ -19,6 +19,18 @@ public sealed class IconHost : Viewbox
         Child = c; Width = Height = size; IsHitTestVisible = false; Stretch = Stretch.Uniform;
     }
     public Brush Stroke { get => _p.Stroke; set => _p.Stroke = value; }
+
+    /// <summary>Caixa da TINTA do desenho dentro da própria caixa do ícone (o Viewbox escala o Canvas 24×24
+    /// com o mesmo fator nos dois eixos, então a tinta não começa no canto). Serve para centralizar pelo desenho.
+    /// </summary>
+    public Rect InkBox()
+    {
+        var b = _p.Data.Bounds;
+        double t = _p.StrokeThickness;
+        double s = Math.Min(Width, Height) / 24.0;
+        double ox = (Width - 24 * s) / 2, oy = (Height - 24 * s) / 2;
+        return new Rect(ox + (b.X - t / 2) * s, oy + (b.Y - t / 2) * s, (b.Width + t) * s, (b.Height + t) * s);
+    }
 }
 
 public static class Ico
@@ -40,10 +52,16 @@ public static class Ico
         ["mail"] = "M22 7 l-8.991 5.727 a2 2 0 0 1 -2.009 0 L2 7 M4 4 h16 a2 2 0 0 1 2 2 v12 a2 2 0 0 1 -2 2 H4 a2 2 0 0 1 -2 -2 V6 a2 2 0 0 1 2 -2 z",
         ["pen"] = "M21.174 6.812 a1 1 0 0 0 -3.986 -3.987 L3.842 16.174 a2 2 0 0 0 -.5 .83 l-1.321 4.352 a.5 .5 0 0 0 .623 .622 l4.353 -1.32 a2 2 0 0 0 .83 -.497 z M15 5 l4 4",
         ["monitor"] = "M20 3 H4 a2 2 0 0 0 -2 2 v10 a2 2 0 0 0 2 2 h16 a2 2 0 0 0 2 -2 V5 a2 2 0 0 0 -2 -2 z M8 21 h8 M12 17 v4",
+        ["cpu"] = "M9 2 v3 M15 2 v3 M9 19 v3 M15 19 v3 M2 9 h3 M2 15 h3 M19 9 h3 M19 15 h3 M7 5 h10 a2 2 0 0 1 2 2 v10 a2 2 0 0 1 -2 2 H7 a2 2 0 0 1 -2 -2 V7 a2 2 0 0 1 2 -2 z M9 9 h6 v6 H9 z",
+        ["memory"] = "M3 6 h18 v7 H3 z M3 18 h18 M7 13 v5 M12 13 v5 M17 13 v5 M7 9 h.01 M11 9 h.01 M15 9 h.01",
+        ["hard-drive"] = "M4 4 h16 a2 2 0 0 1 2 2 v12 a2 2 0 0 1 -2 2 H4 a2 2 0 0 1 -2 -2 V6 a2 2 0 0 1 2 -2 z M2 12 h20 M7 16 h.01 M11 16 h.01",
+        ["shuffle"] = "M16 3 h5 v5 M4 20 L21 3 M21 16 v5 h-5 M15 15 l6 6 M4 4 l5 5",
+        ["repeat"] = "M17 2 l4 4 -4 4 M3 11 V9 a4 4 0 0 1 4 -4 h14 M7 22 l-4 -4 4 -4 M21 13 v2 a4 4 0 0 1 -4 4 H3",
         ["folder"] = "M20 20 a2 2 0 0 0 2 -2 V8 a2 2 0 0 0 -2 -2 h-7.9 a2 2 0 0 1 -1.69 -.9 L9.6 3.9 A2 2 0 0 0 7.93 3 H4 a2 2 0 0 0 -2 2 v13 a2 2 0 0 0 2 2 z",
         ["camera"] = "M13.997 4 a2 2 0 0 1 1.76 1.05 l.486 .9 A2 2 0 0 0 18.003 7 H20 a2 2 0 0 1 2 2 v9 a2 2 0 0 1 -2 2 H4 a2 2 0 0 1 -2 -2 V9 a2 2 0 0 1 2 -2 h1.997 a2 2 0 0 0 1.759 -1.048 l.489 -.904 A2 2 0 0 1 10.004 4 z M12 17 a4 4 0 1 0 0 -8 a4 4 0 0 0 0 8 z",
         ["mic"] = "M12 2 a3 3 0 0 0 -3 3 v7 a3 3 0 0 0 6 0 V5 a3 3 0 0 0 -3 -3 z M19 10 v2 a7 7 0 0 1 -14 0 v-2 M12 19 v3",
         ["settings"] = "M4 6 h10 M18 6 h2 M4 12 h4 M12 12 h8 M4 18 h12 M20 18 h0 M16 4 v4 M10 10 v4 M18 16 v4",
+        ["pulse"] = "M2 12 h3 l2.5 -6.5 l3.5 13 l3 -8.5 l2 2 h6",
         // ---- Sistema
         ["wifi"] = "M12 20 h.01 M2 8.82 a15 15 0 0 1 20 0 M5 12.859 a10 10 0 0 1 14 0 M8.5 16.429 a5 5 0 0 1 7 0",
         ["wifi-off"] = "M12 20 h.01 M8.5 16.429 a5 5 0 0 1 7 0 M5 12.859 a10 10 0 0 1 5.17 -2.69 M19 12.859 a10 10 0 0 0 -2.007 -1.523 M2 8.82 a15 15 0 0 1 4.177 -2.643 M22 8.82 a15 15 0 0 0 -11.288 -3.764 M2 2 l20 20",
@@ -84,6 +102,7 @@ public static class Ico
         ["x"] = "M18 6 L6 18 M6 6 l12 12",
         ["download"] = "M21 15 v4 a2 2 0 0 1 -2 2 H5 a2 2 0 0 1 -2 -2 v-4 M7 10 l5 5 5 -5 M12 15 V3",
         ["check"] = "M20 6 L9 17 l-5 -5",
+        ["bulb"] = "M15 14 c.2 -1 .7 -1.7 1.5 -2.5 1 -.9 1.5 -2.2 1.5 -3.5 A6 6 0 0 0 6 8 c0 1 .2 2.2 1.5 3.5 .8 .8 1.3 1.5 1.5 2.5 M9 18 h6 M10 22 h4",
         ["lyrics"] = "M4 6 h16 M4 12 h10 M4 18 h13",
         ["copy"] = "M10 8 h8 a2 2 0 0 1 2 2 v8 a2 2 0 0 1 -2 2 h-8 a2 2 0 0 1 -2 -2 v-8 a2 2 0 0 1 2 -2 z M4 16 c-1.1 0 -2 -.9 -2 -2 V4 c0 -1.1 .9 -2 2 -2 h10 c1.1 0 2 .9 2 2",
         ["image"] = "M5 3 h14 a2 2 0 0 1 2 2 v14 a2 2 0 0 1 -2 2 H5 a2 2 0 0 1 -2 -2 V5 a2 2 0 0 1 2 -2 z M9 8.5 a1.5 1.5 0 1 1 -3 0 a1.5 1.5 0 0 1 3 0 z M21 15 l-3.086 -3.086 a2 2 0 0 0 -2.828 0 L6 21",

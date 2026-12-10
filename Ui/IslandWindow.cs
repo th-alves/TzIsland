@@ -1,5 +1,6 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using System.Windows.Automation;
+using System.Windows.Documents;
 using System.Windows.Interop;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
@@ -56,11 +57,26 @@ public sealed class IslandWindow : Window
     readonly Grid _mini = new(), _banner = new(), _exp = new();
     readonly Grid _pageHost = new();
     // Barra de seções vertical, na lateral direita (minimalista: só ícones, uma "lente" desliza atrás do ativo).
-    const double LensW = 34, LensH = 28;
+    const double LensW = 36, LensH = 32;
+    // A barra é uma COLUNA FLUTUANTE separada do corpo: o vão (RailGap) é o que a desgruda da ilha, como na referência.
+    // O raio é menor que metade da largura de propósito: canto arredondado de retângulo, não cápsula oval.
+    const double RailW = 48, RailGap = 12, RailRadius = 20;
+    static double RailFoot => RailW + RailGap;
+    readonly Grid _railHost = new()
+    {
+        Width = RailW, Opacity = 0, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+        IsHitTestVisible = false
+    };
     readonly Grid _navHost = new();                 // coluna inteira: [lista rolável] + divisor + engrenagem
     readonly Grid _navTrack = new();                // conteúdo rolável: lente atrás dos ícones
     ScrollViewer _navScroll = null!;
     readonly StackPanel _nav = new() { Orientation = Orientation.Vertical, HorizontalAlignment = HorizontalAlignment.Center };
+    // Vidro da barra: cápsula arredondada própria, desenhada fora do recorte do corpo (ver _railHost).
+    readonly Border _navPanel = new()
+    {
+        Background = K.Surface, BorderBrush = K.CardStroke, BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(RailRadius), IsHitTestVisible = false
+    };
     readonly StackPanel _navFoot = new() { Orientation = Orientation.Vertical, HorizontalAlignment = HorizontalAlignment.Center };
     // A "lente" anda por deslocamento e estica por ESCALA: nada de Width/Height por quadro (sem passo de layout).
     readonly ScaleTransform _dotScale = new(1, 1);
@@ -69,12 +85,21 @@ public sealed class IslandWindow : Window
     {
         Width = LensW,
         Height = LensH,
-        CornerRadius = new CornerRadius(9),
-        Background = K.Raised,
+        CornerRadius = new CornerRadius(10),
+        Background = K.AccentSoft,
+        BorderBrush = K.AccentGlow,
+        BorderThickness = new Thickness(1),
         HorizontalAlignment = HorizontalAlignment.Center,
         VerticalAlignment = VerticalAlignment.Top,
         RenderTransformOrigin = new Point(0.5, 0.5),
-        RenderTransform = new TransformGroup()
+        RenderTransform = new TransformGroup(),
+        // Barra vertical lime na lateral esquerda do item ativo (assinatura da referência).
+        Child = new Border
+        {
+            Width = 3, Height = 16, CornerRadius = new CornerRadius(1.5), Background = K.Accent,
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(-1, 0, 0, 0), IsHitTestVisible = false
+        }
     };
     readonly ScaleTransform _expScale = new(1, 1);
     readonly TranslateTransform _expShift = new();
@@ -91,50 +116,12 @@ public sealed class IslandWindow : Window
     // Halo PRÉ-RENDERIZADO (ApplyShadowBitmap): a janela em camadas só copia pixels prontos — o DropShadowEffect
     // vivo redesenhava a área inteira em software a cada tamanho novo da ilha (+22 ms por quadro na abertura).
     readonly Image _shadowImg = new() { IsHitTestVisible = false, Stretch = Stretch.None, SnapsToDevicePixels = true };
-    (int w, int h, int r, int cw, int ch)? _shadowKey;   // geometria do bitmap em cache
+    (int w, int h, int r, int rail, int cw, int ch)? _shadowKey;   // geometria do bitmap em cache
     // Palco dos portadores do matched geometry (Etapa 4).
     readonly Canvas _carry = new() { IsHitTestVisible = false };
 
-    // Mini (collapsed pill)
-    // Pílula recolhida: apenas um LED à direita (laranja = ocioso, imóvel; verde = ativo, respirando).
-    // O brilho é um gradiente radial (barato); efeitos de sombra reprocessados a cada frame deixavam a animação travada.
-    sealed class Led : Grid
-    {
-        readonly Shapes.Ellipse _glow, _core;
-        readonly ScaleTransform _sc = new(1, 1);
-
-        public Led(Color c)
-        {
-            Width = 26; Height = 26; IsHitTestVisible = false;
-            RenderTransformOrigin = new Point(0.5, 0.5); RenderTransform = _sc;
-            var inner = Color.FromArgb(170, c.R, c.G, c.B); var edge = Color.FromArgb(0, c.R, c.G, c.B);
-            _glow = new Shapes.Ellipse { Width = 26, Height = 26, Fill = new RadialGradientBrush(inner, edge) };
-            _core = new Shapes.Ellipse { Width = 8, Height = 8, Fill = new SolidColorBrush(c) };
-            Children.Add(_glow); Children.Add(_core);
-        }
-
-        public void Pulse(double halfMs)
-        {
-            double w = 2 * Math.PI / Math.Max(0.2, halfMs * 2 / 1000.0);
-            // Respiração no motor: um relógio só, pausável e com dono definido.
-            MotionEngine.Wave(_sc, ScaleTransform.ScaleXProperty, t => 0.94 + 0.16 * Math.Sin(w * t));
-            MotionEngine.Wave(_sc, ScaleTransform.ScaleYProperty, t => 0.94 + 0.16 * Math.Sin(w * t));
-            MotionEngine.Wave(_glow, UIElement.OpacityProperty, t => 0.65 + 0.35 * Math.Sin(w * t));
-            MotionEngine.Wave(_core, UIElement.OpacityProperty, t => 0.825 + 0.175 * Math.Sin(w * t));
-        }
-
-        /// <summary>Encerra a respiração deixando o LED sólido (sem herdar um meio-ciclo).</summary>
-        public void StopPulse()
-        {
-            MotionEngine.Jump(_sc, ScaleTransform.ScaleXProperty, 1);
-            MotionEngine.Jump(_sc, ScaleTransform.ScaleYProperty, 1);
-            MotionEngine.Jump(_glow, UIElement.OpacityProperty, 1);
-            MotionEngine.Jump(_core, UIElement.OpacityProperty, 1);
-        }
-    }
-
-    readonly Led _ledIdle = new(Color.FromRgb(0xFF, 0x9F, 0x0A)), _ledActive = new(Color.FromRgb(0x30, 0xD1, 0x58));
-    // Recolhida com atividade ao vivo: mídia (ícone + espectro) e/ou timer em andamento (ícone + tempo).
+    // Mini (collapsed pill): horário ao centro e, nas bordas, a faixa ao vivo — mídia (ícone + espectro) e/ou
+    // timer em andamento (ícone + tempo).
     enum Live { None, Media, Timer, Both, Download, Agenda }
     readonly Grid _miniLive = new() { Opacity = 0, IsHitTestVisible = false };
     readonly StackPanel _liveL = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0) };
@@ -143,15 +130,13 @@ public sealed class IslandWindow : Window
     readonly Border _tIcon = new() { VerticalAlignment = VerticalAlignment.Center };
     readonly EqBars _miniEq = new(5) { Fill = Brushes.White, BarWidth = 2.6, Gap = 2.2, Height = 15, VerticalAlignment = VerticalAlignment.Center };
     readonly TextBlock _tText = K.Num("", 12.5, Brushes.White), _tExtra = K.T("", 10, K.Muted);
-    Live _live = Live.None, _liveShown = Live.None; bool _liveVideo, _liveBreak; LiveKind _liveKind;
-    readonly Grid _ledHost = new() { Width = 26, Height = 26, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0), IsHitTestVisible = false };
-    bool? _ledOn;
-    // Horário do computador na ilha recolhida, centralizado: fica no palco do mini, por cima do LED e da faixa ao vivo
-    // (que se afastam para as bordas), e não tem a ver com a página Início (que continua com o relógio dela).
+    Live _live = Live.None; bool _liveVideo, _liveBreak; LiveKind _liveKind;
+    double _liveExtra;   // largura que a faixa ao vivo pede além de S.CollapsedWidth (ver MeasureLiveWidth)
+    bool _liveReady;   // já houve uma primeira troca de faixa? (só ela "salta" sem animar)
+    // Horário do computador na ilha recolhida, centralizado: fica no palco do mini, por cima da faixa ao vivo
+    // (que se afasta para as bordas), e não tem a ver com a página Início (que continua com o relógio dela).
     readonly TextBlock _miniClock = K.Num("", 12.5, Brushes.White);
     string _miniClockText = "";
-
-    bool _ledPulsing;
 
     // Download ao vivo: linha fina no fundo da pílula (indeterminada, pois o navegador não informa o tamanho final)
     readonly Grid _dlBar = new() { Height = 3, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(24, 0, 24, 4), Opacity = 0, IsHitTestVisible = false };
@@ -224,6 +209,7 @@ public sealed class IslandWindow : Window
     // Token de transição: a fase visual é independente do estado lógico (R11).
     enum Phase { Idle, Entering, Leaving, Settled }
     Phase _phase = Phase.Settled;
+    bool _settledPainted;            // o repaint do repouso já rodou para esta transição (ver Frame)
 
     // ---- Modo de edição dos cartões: atalho com a ilha aberta. Os cartões tremem e podem ser arrastados entre as seções ----
     bool _edit, _dragging, _dropping, _ending;
@@ -360,8 +346,7 @@ public sealed class IslandWindow : Window
         Hub.Banner += ShowBanner;
         System.Collections.Specialized.NotifyCollectionChangedEventHandler onInbox = (_, _) => UpdateBadge();
         _onInbox = onInbox; Hub.Inbox.CollectionChanged += onInbox;
-        Svc.Media.Changed += RefreshMini; Svc.Battery.Changed += RefreshMini; Svc.Audio.MicChanged += RefreshMini;
-        Svc.Focus.Tick += RefreshMini; Svc.Agents.Changed += RefreshMini; Svc.Camera.StateChanged += RefreshMini;
+        Svc.Media.Changed += RefreshMini; Svc.Focus.Tick += RefreshMini;   // as únicas entradas do UpdateLive
         EventHandler onDisplay = (_, _) => Dispatcher.InvokeAsync(Place); _onDisplay = onDisplay;
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += onDisplay;
 
@@ -426,7 +411,9 @@ public sealed class IslandWindow : Window
     // ---------------- UI construction ----------------
     void BuildTree()
     {
-        Content = _root;
+        // AdornerDecorator: sem ele o WPF não desenha NENHUM FocusVisualStyle — o anel de foco lime que todo
+        // controle do app declara (FK.Focusable) nunca aparecia para quem navega por teclado.
+        Content = new AdornerDecorator { Child = _root };
         // O halo da sombra é o conteúdo da janela dele (fora do clipe da ilha): ver EnsureShadowWindow.
         _shadowStage.Children.Add(_shadowImg);
         _root.Children.Add(_island);
@@ -465,11 +452,8 @@ public sealed class IslandWindow : Window
         _statsBox.Child = _statsText;
         _layers.Children.Add(_statsBox);
 
-        // Mini: somente o LED, centralizado
+        // Mini: horário centralizado (e a faixa ao vivo, quando há atividade)
         _mini.HorizontalAlignment = HorizontalAlignment.Center; _mini.VerticalAlignment = VerticalAlignment.Top;
-        _ledActive.Opacity = 0;
-        _ledHost.Children.Add(_ledIdle); _ledHost.Children.Add(_ledActive);
-        _mini.Children.Add(_ledHost);
         _tText.VerticalAlignment = VerticalAlignment.Center; _tExtra.VerticalAlignment = VerticalAlignment.Center; _tExtra.Margin = new Thickness(4, 1, 0, 0);
         // O horário segue a tipografia do app (Inter SemiBold, algarismos tabulares), não a fonte padrão do Windows.
         _miniClock.HorizontalAlignment = HorizontalAlignment.Center; _miniClock.VerticalAlignment = VerticalAlignment.Center;
@@ -482,7 +466,7 @@ public sealed class IslandWindow : Window
         TextOptions.SetTextHintingMode(this, TextHintingMode.Fixed);
         _miniLive.Children.Add(_liveL); _miniLive.Children.Add(_liveR);
         _mini.Children.Add(_miniLive);
-        // Fica no palco do mini (irmão do LED e da faixa), e não dentro de um deles: assim o horário é centralizado na pílula
+        // Fica no palco do mini (irmão da faixa), e não dentro dela: assim o horário é centralizado na pílula
         // e nunca herda a opacidade/visibilidade animada de outro elemento.
         _mini.Children.Add(_miniClock);
         _mini.RenderTransform = _miniShift;
@@ -492,7 +476,9 @@ public sealed class IslandWindow : Window
         K.RoundClip(_dlBar, 1.5);
         _mini.Children.Add(_dlBar);
         // agenda recolhida (usa _liveL / _liveR via LayoutLive)
-        _aTitle.VerticalAlignment = VerticalAlignment.Center; _aTitle.Margin = new Thickness(7, 0, 0, 0);
+        _aTitle.VerticalAlignment = VerticalAlignment.Center; _aTitle.Margin = new Thickness(LiveTitleGap, 0, 0, 0);
+        // O título da agenda vai inteiro; se não couber no teto da pílula, termina em reticências (ver MeasureLiveWidth).
+        _aTitle.TextTrimming = TextTrimming.CharacterEllipsis;
         _aTime.VerticalAlignment = VerticalAlignment.Center;
         // HUD
         _hud.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -525,20 +511,27 @@ public sealed class IslandWindow : Window
         _exp.RenderTransformOrigin = new Point(0.5, 0);
         _exp.RenderTransform = new TransformGroup { Children = { _expScale, _expShift } };
         _exp.ColumnDefinitions.Add(new ColumnDefinition { Width = K.GL("*") });
-        _exp.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _exp.Children.Add(_pageHost);
 
         _navTrack.Children.Add(_navDot);     // a "lente" fica atrás dos ícones
         _navTrack.Children.Add(_nav);
-        _navScroll = K.Scroll(_navTrack);
+        // SEM o degrau de fim de rolagem (EdgeFadeAdorner): ele pinta um retângulo OPACO cor do fundo na largura
+        // inteira do ScrollViewer, com cantos retos e sem recorte de cápsula — ao rolar, isso aparecia como um
+        // quadrado preto no topo ou no rodapé da barra. A barra já tem o próprio esmaecimento (UpdateNavFade).
+        _navScroll = K.Scroll(_navTrack, edgeFade: false);
         _navScroll.SizeChanged += (_, _) => UpdateNavFade();
         _navScroll.ScrollChanged += (_, _) => UpdateNavFade();
         _navHost.RowDefinitions.Add(new RowDefinition { Height = K.GL("*") });
         _navHost.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _navHost.Width = LensW + 4;
+        _navHost.HorizontalAlignment = HorizontalAlignment.Center;
         _navHost.Children.Add(_navScroll);
         _navHost.Children.Add(_navFoot.At(row: 1));
-        _exp.Children.Add(_navHost.At(col: 1));
+        // A cápsula da barra é IRMÃ da ilha, não coluna dela: só assim existe um vão de verdade entre as duas e o
+        // vidro da barra não é recortado pela silhueta do corpo. Ela entra depois da ilha na raiz para ficar por cima.
+        _railHost.Children.Add(_navPanel);
+        _railHost.Children.Add(_navHost);
+        _root.Children.Add(_railHost);
 
         // A barra usa a mesma lista arrastável de Configurações > Módulos: um gesto só no app inteiro. Os ícones só
         // são arrastáveis no modo de edição (o cartão arrastado também mora lá), então um clique continua trocando
@@ -560,12 +553,12 @@ public sealed class IslandWindow : Window
         done.Padding = new Thickness(13, 5, 13, 5); done.Margin = new Thickness(14, 0, 0, 0);
         barRow.Children.Add(done);
         _editBar.Child = barRow;
-        _exp.Children.Add(_editBar.At(colSpan: 2));
+        _exp.Children.Add(_editBar);
 
         _dragLayer.MouseMove += OnDragMove;
         _dragLayer.MouseLeftButtonUp += (_, e) => { e.Handled = true; EndDrag(false); };
         _dragLayer.LostMouseCapture += (_, _) => { if (_held != null && !_ending) EndDrag(true); };
-        _exp.Children.Add(_dragLayer.At(colSpan: 2));
+        _exp.Children.Add(_dragLayer);
         BuildPalette();
         // Interaction events
         _island.MouseEnter += (_, _) => { _collapseT.Stop(); if (_st == St.Collapsed && S.ExpandOnHover && !_noExpand) { _hoverT.Interval = TimeSpan.FromMilliseconds(S.HoverDelayMs); _hoverT.Start(); } };
@@ -655,20 +648,21 @@ public sealed class IslandWindow : Window
     }
 
     /// <summary>
-    /// Alinha o halo à janela da ilha e o mantém logo ABAIXO dela na ordem Z (a pílula cobre o próprio halo).
-    /// Sem halo (Clássico, ajuste desligado ou ilha oculta) a janela some: nada invisível fica sobre os apps.
+    /// Alinha o halo à janela da ilha e o mantém logo ABAIXO dela na ordem Z (a ilha cobre o próprio halo).
+    /// Sem halo (Clássico, ajuste desligado, ilha oculta ou pílula recolhida) a janela some: nada invisível fica
+    /// sobre os apps.
     /// </summary>
     void SyncShadowWindow(bool force = false)
     {
         if (_shadowWin == null) return;
-        // Durante o arrasto o halo fica escondido. Quem move a janela é o loop do Windows, e o halo, sem quadro
-        // próprio para acompanhar, aparecia como um retângulo preto parado no lugar de onde a ilha saiu — só sumia
-        // ao soltar. Ele volta alinhado no fim do gesto (OnIslandMove chama com force).
         // Arrasto e morph escondem o halo: no arrasto quem move a janela é o loop do Windows e ele ficaria parado
         // no lugar antigo; no morph a janela muda de tamanho a cada quadro e a janela em camadas redesenha o halo
         // inteiro em software (+22 ms por quadro, medido no --bench). Ele volta quando a forma assenta.
         if (_moving || !(_w.Settled && _h.Settled && _r.Settled)) { HideShadow(); return; }
-        if (!(Floating && S.WindowShadow && IsVisible)) { HideShadow(); return; }
+        // A pílula recolhida não projeta halo: ele sobe pela margem do topo (10 px) e, sobre um fundo claro, lia
+        // como uma segunda forma escura atrás da pílula. O halo continua no painel aberto e no banner, onde é ele
+        // que descola o cartão do fundo.
+        if (!(Floating && S.WindowShadow && IsVisible && _st != St.Collapsed)) { HideShadow(); return; }
         ApplyShadowBitmap();                     // cache: só desenha quando a geometria muda
         if (!_shadowWin.IsVisible)
         {
@@ -744,11 +738,17 @@ public sealed class IslandWindow : Window
                 long lp = l.ToInt64();
                 int sx = (short)(lp & 0xFFFF), sy = (short)((lp >> 16) & 0xFFFF);
                 var p = PointFromScreen(new Point(sx, sy));
-                double iw = Math.Max(1, _w.Value), ih = Math.Max(1, _h.Value), il = (Width - iw) / 2, it = _island.Margin.Top;
+                double iw = Math.Max(1, _w.Value), ih = Math.Max(1, _h.Value), il = BodyLeft(iw), it = _island.Margin.Top;
                 double rb = Math.Clamp(_r.Value, 0, Math.Min(iw, ih) / 2);
                 bool inside = Floating
                     ? InsideSilhouette(p.X - il, p.Y - it, iw, ih, rb)
                     : InsideNotch(p.X - il, p.Y - it, iw, ih, Math.Min(11, Math.Max(0, ih * 0.3)), rb);
+                if (!inside && RailOn)
+                {
+                    // A cápsula flutuante é área da ilha também (fora dela o clique atravessa).
+                    double lw = Math.Max(1, _layW), lh = Math.Max(1, _layH);
+                    inside = InsideSilhouette(p.X - (BodyLeft(lw) + lw + RailGap), p.Y - it, RailW, lh, RailRadius);
+                }
                 if (!inside)
                 {
                     handled = true;
@@ -913,7 +913,7 @@ public sealed class IslandWindow : Window
     (int dx, int dy) FitIsland(int x, int y, double dpi, System.Drawing.Rectangle area)
     {
         var (iw, ih) = IslandDip();
-        int il = (int)Math.Round((Width - iw) / 2 * dpi), it = (int)Math.Round(_island.Margin.Top * dpi);
+        int il = (int)Math.Round(BodyLeft(iw) * dpi), it = (int)Math.Round(_island.Margin.Top * dpi);
         var fit = Placement.Clamp(new System.Windows.Int32Rect(area.X, area.Y, area.Width, area.Height),
             x + il, y + it, (int)Math.Round(iw * dpi), (int)Math.Round(ih * dpi));
         // O Clássico cola o notch na borda de cima: uma fresta de poucos pixels (posição solta quase no topo, DPI de
@@ -929,7 +929,16 @@ public sealed class IslandWindow : Window
     /// de a região nova valer e, nesse quadro, o recorte velho caía fora da janela já estreita: a pílula sumia por
     /// um frame — era o "piscar" do recolhimento. Com a largura fixa o canvas só encolhe para baixo.
     /// </summary>
-    double CanvasWidth => Math.Max(S.ExpandedWidth, BannerWidth) + 120;
+    double CanvasWidth => Math.Max(S.ExpandedWidth, BannerWidth) + 120 + RailFoot;
+
+    /// <summary>Esquerda do corpo da ilha no canvas (centrado, como sempre foi).</summary>
+    double BodyLeft(double w) => (Width - w) / 2;
+
+    /// <summary>Esquerda da cápsula da barra no canvas: logo depois do corpo, com o vão entre os dois.</summary>
+    double RailLeft => (CanvasWidth + S.ExpandedWidth) / 2 + RailGap;
+
+    /// <summary>A cápsula só existe (e só recebe clique) com a ilha aberta.</summary>
+    bool RailOn => _st == St.Expanded;
 
     /// <summary>
     /// Tamanho da janela (o canvas do corpo e do halo). A expandida precisa comportar o corpo e o balão; a
@@ -981,7 +990,7 @@ public sealed class IslandWindow : Window
         double w = Math.Round(Math.Max(1, _w.Value)), h = Math.Round(Math.Max(1, _h.Value));
         double rb = Math.Round(Math.Clamp(_r.Value, 0, Math.Min(w, h) / 2));
         double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
-        var key = ((int)w, (int)h, (int)rb,
+        var key = ((int)w, (int)h, (int)rb, rail: RailOn ? 1 : 0,
                    cw: (int)Math.Ceiling(Width * dpi), ch: (int)Math.Ceiling(Height * dpi));
         if (_shadowKey == key) return;
         _shadowKey = key;
@@ -995,8 +1004,14 @@ public sealed class IslandWindow : Window
             }
         };
         using (var dc = dv.RenderOpen())
+        {
             dc.DrawRoundedRectangle(Brushes.Black, null,
-                new Rect(Math.Round((Width - w) / 2), Math.Round(_island.Margin.Top), w, h), rb, rb);
+                new Rect(Math.Round(BodyLeft(w)), Math.Round(_island.Margin.Top), w, h), rb, rb);
+            // A cápsula da barra projeta o próprio halo: sem ele ela lê como colada, mesmo com o vão.
+            if (RailOn)
+                dc.DrawRoundedRectangle(Brushes.Black, null,
+                    new Rect(Math.Round(BodyLeft(w) + w + RailGap), Math.Round(_island.Margin.Top), RailW, h), RailRadius, RailRadius);
+        }
         // Meia densidade: o halo é um degradê de 22 DIP, metade dos pixels não muda o que se vê — e este render do
         // DropShadowEffect era o último pico nosso da abertura (medido: 35–43 ms num quadro). A DPI acompanha para o
         // bitmap continuar do tamanho da janela em DIPs, que é como o Image desenha.
@@ -1133,6 +1148,7 @@ public sealed class IslandWindow : Window
     // Para não voltar o contorno de 1 px que o DWM desenhava em volta da região, o SuppressFrame é reaplicado
     // sempre que a região muda.
     int _rgnL = -1, _rgnT = -1, _rgnR = -1, _rgnB = -1, _rgnRad = -1;
+    bool _rgnRail;                   // a região inclui a cápsula da barra?
     Window? _shadowWin;              // janela do halo (click-through), ver EnsureShadowWindow
     IntPtr _shadowHwnd;              // HWND dela, guardado: montar WindowInteropHelper por quadro alocava à toa
 
@@ -1142,7 +1158,7 @@ public sealed class IslandWindow : Window
         double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
         // Medida do LAYOUT, não das molas: em transição ela é a do maior dos dois estados, então a região é criada uma
         // vez no começo do morph e outra no repouso (ver EnsureLayout).
-        double w = Math.Max(1, _layW), h = Math.Max(1, _layH), left = (Width - w) / 2, top = _island.Margin.Top;
+        double w = Math.Max(1, _layW), h = Math.Max(1, _layH), left = BodyLeft(w), top = _island.Margin.Top;
         // A região é SÓ a silhueta: o halo da sombra está na janela dele, então nenhum pixel invisível em volta
         // da ilha pertence ao mouse.
         int l = (int)Math.Floor(left * dpi), t = (int)Math.Floor(top * dpi);
@@ -1152,11 +1168,24 @@ public sealed class IslandWindow : Window
         l = Math.Max(0, l); t = Math.Max(0, t);
         r = Math.Min((int)Math.Ceiling(Width * dpi), r); b = Math.Min((int)Math.Ceiling(Height * dpi), b);
         if (r <= l || b <= t) return;                                     // região inválida (meio do overshoot): mantém a anterior
-        if (l == _rgnL && t == _rgnT && r == _rgnR && b == _rgnB && rad == _rgnRad) return;   // nada mudou: não recria a região
-        _rgnL = l; _rgnT = t; _rgnR = r; _rgnB = b; _rgnRad = rad;
+        bool rail = RailOn;
+        if (l == _rgnL && t == _rgnT && r == _rgnR && b == _rgnB && rad == _rgnRad && rail == _rgnRail) return;   // nada mudou: não recria a região
+        _rgnL = l; _rgnT = t; _rgnR = r; _rgnB = b; _rgnRad = rad; _rgnRail = rail;
         Native.SetWindowRgn(_hwnd, BuildHitRgn(dpi, w, h, left, top), true);   // o sistema passa a ser dono da região
         SuppressFrame();
+        // O SetWindowRgn não apaga o que saiu da região: a área antiga continua com os pixels de antes até a
+        // janela repintar. Era esse resto que virava o "quadrado preto" depois de abrir e fechar algumas vezes.
+        // Um repaint por mudança de região (não por quadro) resolve na origem.
+        RepaintWindow();
         if (DebugRegion) _ = DumpRegionAsync();
+    }
+
+    /// <summary>Repinta a janela inteira agora: limpa a área que a região deixou para trás.</summary>
+    void RepaintWindow()
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        Native.RedrawWindow(_hwnd, IntPtr.Zero, IntPtr.Zero,
+            Native.RDW_INVALIDATE | Native.RDW_UPDATENOW | Native.RDW_ERASE | Native.RDW_FRAME | Native.RDW_ALLCHILDREN);
     }
 
     // Diagnóstico opcional (TZISLAND_DEBUG_REGION=1): despeja a região para o log, para conferir o formato sem
@@ -1198,6 +1227,14 @@ public sealed class IslandWindow : Window
         // A silhueta do modo (notch no Clássico, caixa arredondada no Flutuante) e a folga que devolve o degradê
         // da borda saem do HitRegion.Island: é a mesma chamada que o teste de cobertura confere pixel a pixel.
         var rects = HitRegion.Island(Floating, dpi, w, h, left, top, _r.Target);
+        // A cápsula da barra é uma segunda ilha: entra na região como mais um retângulo arredondado (é o que faz os
+        // ícones receberem clique e o vão entre as duas continuar atravessando para o app de baixo).
+        if (RailOn)
+        {
+            int px = (int)Math.Round((left + w + RailGap) * dpi), py = (int)Math.Round(top * dpi);
+            int pw = Math.Max(1, (int)Math.Round(RailW * dpi)), ph = Math.Max(1, (int)Math.Round(h * dpi));
+            rects.AddRange(HitRegion.Grow(HitRegion.Rectangles(px, py, pw, ph, (int)Math.Round(RailRadius * dpi)), 2));
+        }
         // Uma chamada ao GDI para a região inteira. Antes era um CreateRectRgn+CombineRgn+DeleteObject por faixa —
         // até ~220 chamadas por quadro durante o morph (o caminho mais quente do app), sem nenhuma diferença na forma.
         IntPtr whole = rects.Count > 0 ? RegionFromRects(rects) : IntPtr.Zero;
@@ -1576,7 +1613,7 @@ public sealed class IslandWindow : Window
 
     /// <summary>
     /// Largura/altura/raio do corpo da ilha são molas alimentadas só por SetState, que sai cedo quando o estado não muda:
-    /// mexer nas dimensões nas Configurações só redimensionava o conteúdo da pílula (o LED). Aqui o corpo recebe o novo alvo,
+    /// mexer nas dimensões nas Configurações só redimensionava o conteúdo da pílula. Aqui o corpo recebe o novo alvo,
     /// e ao mudar as dimensões expandidas a ilha abre sozinha como prévia (fecha depois, como no preview de animação).
     /// </summary>
     void RetargetSize()
@@ -1599,14 +1636,22 @@ public sealed class IslandWindow : Window
     void ApplySettings()
     {
         double bannerW = BannerWidth, bannerH = BannerHeight;
+        // O corpo continua CENTRADO na tela (a pílula recolhida e a posição de sempre não mudam); a cápsula da barra
+        // é que se pendura à direita, no espaço que o canvas já reserva para ela (ver CanvasWidth).
         _island.Margin = new Thickness(0, Floating ? 10 : 0, 0, 0);
         // Clássico: os "ombros" côncavos comem ~11 px de cada lado do corpo da ilha; o conteúdo precisa respeitar isso
         // (antes os ícones ficavam colados na borda). No modo flutuante nada muda.
         _exp.Width = S.ExpandedWidth - 2 * Ear; _exp.Height = S.ExpandedHeight;
-        _mini.Width = S.CollapsedWidth - 2 * MiniEar; _mini.Height = S.CollapsedHeight;
+        _mini.Width = Math.Max(1, CollapsedWidthNow - 2 * MiniEar); _mini.Height = S.CollapsedHeight;
         _banner.Width = bannerW - 2 * Ear; _banner.Height = bannerH;
-        _pageHost.Margin = new Thickness(18, 14, 8, Floating ? 14 : 16);
-        _navHost.Margin = new Thickness(0, Floating ? 14 : 12, Floating ? 12 : 10, Floating ? 14 : 16);
+        // A barra não mora mais dentro do corpo: o conteúdo usa a ilha inteira, com as duas margens iguais.
+        // Margens iguais nos quatro lados (a grade do Início soma +4 no topo, ver CardBoard): os cartões ficam
+        // quase encostados na borda, como na referência.
+        _pageHost.Margin = new Thickness(10, 6, 10, 10);
+        _navHost.Margin = new Thickness(0, 10, 0, 10);
+        _navPanel.Margin = new Thickness(0);
+        _railHost.Margin = new Thickness(RailLeft, Floating ? 10 : 0, 0, 0);
+        _railHost.Height = S.ExpandedHeight;
         _backdrop.Width = S.ExpandedWidth + S.BlurAmount * 2; _backdrop.Height = S.ExpandedHeight + S.BlurAmount; _backdrop.Margin = new Thickness(0, 0, 0, 0);
         ApplyLook();
         if (S.Fullscreen != FullscreenMode.Hide) Visibility = Visibility.Visible;
@@ -1640,7 +1685,9 @@ public sealed class IslandWindow : Window
             case IslandLook.SolidBlack:
                 // Um tom abaixo do BgColor para o tema opaco ser o mais profundo dos três (antes ele ficava mais claro
                 // que o Dark Glass e parecia não ser o "preto sólido"). Continua sem #000 para o texto não "irradiar".
-                _tint.Fill = new SolidColorBrush(Color.FromRgb(0x0B, 0x0B, 0x0D));
+                // A referência tem o wallpaper luzindo através do vidro: aqui a aproximação é um pincel congelado
+                // (violeta no alto, lima apagada na base) em vez de captura de tela — custo zero por quadro.
+                _tint.Fill = SolidTint;
                 _sheen.Visibility = Visibility.Collapsed;
                 _outline.Stroke = Rim(18);
                 break;
@@ -1670,6 +1717,21 @@ public sealed class IslandWindow : Window
                 break;
         }
         ApplyGlassBlur();
+    }
+
+    /// <summary>Fundo do tema opaco: quase preto com o sopro de luz da referência (violeta no alto, lima na base).</summary>
+    static readonly Brush SolidTint = MakeSolidTint();
+
+    static Brush MakeSolidTint()
+    {
+        var g = new LinearGradientBrush(new GradientStopCollection
+        {
+            new GradientStop(Color.FromRgb(0x0B, 0x0A, 0x12), 0),
+            new GradientStop(K.BgColor, 0.42),
+            new GradientStop(Color.FromRgb(0x09, 0x0C, 0x06), 1)
+        }, 125);
+        g.Freeze();
+        return g;
     }
 
     /// <summary>Borda de vidro: o mesmo degradê de sempre, com a intensidade de cada tema.</summary>
@@ -1718,11 +1780,11 @@ public sealed class IslandWindow : Window
             var id = m.Id;
             // Botão do MESMO tamanho/raio da lente: o realce de hover coincide com ela e não vaza nos cantos.
             var b = K.IconBtn(m.Glyph, m.Title, () => ShowPage(id), 15, LensW, LensH);
-            b.Tag = new CornerRadius(9); b.Margin = new Thickness(0, 1, 0, 1);
+            b.Tag = new CornerRadius(11); b.Margin = new Thickness(0, 2, 0, 2);
             var ink = new SolidColorBrush(((SolidColorBrush)K.Label).Color);
             var sc = new ScaleTransform(1, 1);
             if (id == "ai") { var sp = Brand.Sparkle(16, ink); sp.Fill = ink; b.Content = sp; }   // faísca de IA no lugar do texto "AI"
-            else b.Content = Ico.Module(id, 16, ink, 1.7);
+            else b.Content = Ico.Module(id, 16, ink, 1.6);
             if (b.Content is FrameworkElement ce) { ce.RenderTransformOrigin = new Point(0.5, 0.5); ce.RenderTransform = sc; }
             _navBrush[id] = ink; _navScale[id] = sc;
             _navBtns[id] = b;
@@ -1737,10 +1799,12 @@ public sealed class IslandWindow : Window
             if (_edit) DragList.DragSource(shown, NavDrag, id);   // o ícone muda de lugar no modo de edição
         }
         _navFoot.Children.Clear();
-        _navFoot.Children.Add(new Border { Width = 16, Height = 1, Background = new SolidColorBrush(Color.FromArgb(34, 255, 255, 255)), Margin = new Thickness(0, 5, 0, 5) });
+        // Na referência a engrenagem se separa pelo espaço, sem uma linha divisória.
+        _navFoot.Children.Add(new Border { Height = 8, Background = Brushes.Transparent, IsHitTestVisible = false });
         var gear = K.IconBtn("\uE713", "Configurações", OpenSettings, 14, LensW, LensH, K.Label);
-        gear.Tag = new CornerRadius(9);
-        gear.Content = Ico.Make("settings", 16, K.Label, 1.7);
+        gear.Tag = new CornerRadius(11);
+        // A engrenagem fica fixa embaixo, em cinza: o lime é só do item ativo.
+        gear.Content = Ico.Make("settings", 16, K.Faint, 1.6);
         _navFoot.Children.Add(gear);
         if (_pageId == null || !_navBtns.ContainsKey(_pageId)) _pageId = _navBtns.Keys.FirstOrDefault();
         UpdateBadge();
@@ -1802,7 +1866,7 @@ public sealed class IslandWindow : Window
     }
 
     /// <summary>
-    /// Etapa 4 — matched geometry: o ícone/LED da pílula não pisca e some; ele viaja até o herói da página
+    /// Etapa 4 — matched geometry: o ícone da faixa da pílula não pisca e some; ele viaja até o herói da página
     /// (capa da mídia, anel do Foco) e o herói aparece na chegada. A geometria vem do layout real; se algo
     /// não puder ser medido, nada acontece e a transição segue exatamente como antes.
     /// </summary>
@@ -1936,9 +2000,58 @@ public sealed class IslandWindow : Window
     }
 
     // ---------------- State transitions ----------------
-    // Com atividade ao vivo o horário fica no centro: a pílula ganha a largura do relógio mais a folga dos dois lados.
-    double CollapsedWidthNow => S.CollapsedWidth + _live switch { Live.Both => 84, Live.Agenda => 110, Live.Download => 62, _ => 0 }
-                               + (_live == Live.None ? 0 : 60);
+    // Com atividade ao vivo o horário fica no centro: a pílula ganha a largura que a faixa realmente pede.
+    double CollapsedWidthNow => S.CollapsedWidth + _liveExtra;
+
+    const double LiveEdgeInset = 10;   // margem lateral da faixa (ver LayoutLive)
+    const double LiveClockGap = 8;     // respiro entre o horário e o lado mais largo da faixa
+    const double LiveTitleGap = 7;     // respiro entre o ícone da agenda e o título
+
+    /// <summary>Teto da pílula recolhida: nunca passa da largura do painel aberto, nem de 70% da tela.</summary>
+    double LiveMaxWidth => Math.Max(S.CollapsedWidth, Math.Min(S.ExpandedWidth, SystemParameters.WorkArea.Width * 0.7));
+
+    /// <summary>
+    /// Piso por modo: a largura com que a pílula já era vista (a faixa respira ao lado do horário). A medida do
+    /// conteúdo só cresce acima dele, quando um título ou um texto de download não caberia.
+    /// </summary>
+    static double LiveExtraFloor(Live m) => m switch
+    {
+        Live.Media or Live.Timer => 60,   // ícone à esquerda, espectro/tempo à direita
+        Live.Both => 144,                 // timer à esquerda, ícone + espectro à direita
+        Live.Download => 122,
+        Live.Agenda => 170,
+        _ => 0
+    };
+
+    /// <summary>
+    /// Mede a faixa ao vivo (com os textos já atualizados) e guarda a largura extra necessária. Medir com espaço
+    /// infinito dá a largura natural dos textos: um compromisso de título comprido alarga a pílula em vez de ser
+    /// cortado. As margens internas da faixa entram no painel; só a das bordas (LiveEdgeInset) fica de fora.
+    /// </summary>
+    void MeasureLiveWidth()
+    {
+        if (_live == Live.None) { _liveExtra = 0; return; }
+        var inf = new Size(double.PositiveInfinity, double.PositiveInfinity);
+        bool agenda = _live == Live.Agenda;
+        if (agenda) _aTitle.MaxWidth = double.PositiveInfinity;   // o texto natural é que diz se caberia
+        _liveL.Measure(inf); _liveR.Measure(inf); _miniClock.Measure(inf);
+        // O horário é centralizado: cada lado da faixa precisa ir da borda até a metade dele, e a simetria manda
+        // os dois — por isso o lado mais largo é que define a largura (somar as três larguras subestimaria).
+        double edge = LiveEdgeInset + Math.Max(_liveL.DesiredSize.Width, _liveR.DesiredSize.Width);
+        double need = 2 * (LiveClockGap + _miniClock.DesiredSize.Width / 2 + edge) - S.CollapsedWidth;
+        double extra = Math.Max(LiveExtraFloor(_live), Math.Ceiling(need));
+        double max = LiveMaxWidth - S.CollapsedWidth;
+        if (agenda && extra > max)
+        {
+            // Título comprido: a pílula pára no teto e o texto é que encolhe (TextTrimming), em vez de uma pílula
+            // atravessando a tela. O que o título pode ocupar é o que sobra da metade de cá até o horário.
+            extra = max;
+            _aIcon.Measure(inf);
+            double side = (S.CollapsedWidth + extra) / 2 - LiveClockGap - _miniClock.DesiredSize.Width / 2 - LiveEdgeInset;
+            _aTitle.MaxWidth = Math.Max(40, side - _aIcon.DesiredSize.Width - LiveTitleGap);
+        }
+        _liveExtra = extra;
+    }
 
     (double w, double h, double r) Target(St s) => s switch
     {
@@ -1964,6 +2077,7 @@ public sealed class IslandWindow : Window
         bool anim = S.Animations && !snap && !instantOut;
 
         ResizeCanvas();          // expandir/balão precisam do canvas grande antes da foto
+        UpdateRegion();          // a cápsula da barra entra/sai da região junto com o estado
         // Abrir é a animação mais visível do app: a foto do vidro espera a forma assentar
         // (CaptureBackdropAfterSettle) em vez de copiar a tela e desfocar no meio do morph.
         if (exp && prev != St.Expanded) { CaptureBackdropAfterSettle(); _glassLive.Start(); }
@@ -1997,8 +2111,8 @@ public sealed class IslandWindow : Window
             MoveDot();
             SyncGuests();
         }
-        // Espectro só com som saindo: pausado ele desenharia barras paradas a 30 fps para sempre.
-        _miniEq.Running = (_live == Live.Media || _live == Live.Both) && s == St.Collapsed && IsVisible && Svc.Media.Playing;
+        // Expandida não há espectro; recolhida, o RefreshMini no fim deste método é quem decide (com som saindo).
+        if (s == St.Expanded) _miniEq.Running = false;
 
         var P = AnimProfiles.Get(S.IslandAnim);
         if (anim)
@@ -2035,14 +2149,9 @@ public sealed class IslandWindow : Window
             _expS.Snap(exp ? 1 : P.SOut); _expY.Snap(exp ? 0 : P.YStart);
         }
         _exp.IsHitTestVisible = exp;
+        _railHost.IsHitTestVisible = exp;
         _mini.IsHitTestVisible = s == St.Collapsed;
         UpdateHeaderFrost();     // a faixa do cabeçalho muda de altura conforme o estado (pílula / balão / expandida)
-        // Respiração do LED só existe enquanto a pílula está visível (o tique lento cuida do relógio).
-        if (s != St.Collapsed)
-        {
-            _ledIdle.StopPulse(); _ledActive.StopPulse();
-            _ledPulsing = false;
-        }
         Frame();
         _loop.Kick();
         if (exp) { _activity = DateTime.Now; _wasHovered = CursorOnIsland(); _hereT.Start(); }
@@ -2078,6 +2187,55 @@ public sealed class IslandWindow : Window
     /// <summary>Abre uma página sem animar (modo --shot).</summary>
     public void ShotPage(string id) => ShowPage(id, false);
 
+    /// <summary>Data fixa para o PNG do Início (modo --shot --clockdate).</summary>
+    public void ShotDate(DateTime d)
+    {
+        if (CurrentPage() is HomePage hp) { hp.ShotDate(d); UpdateLayout(); }
+    }
+
+    /// <summary>Clima falso para o PNG do Início (modo --shot --wx).</summary>
+    public void ShotWeather(double temp, string label, string icon = "cloud")
+    {
+        if (CurrentPage() is HomePage hp) { hp.ShotWeather(temp, label, icon); UpdateLayout(); }
+    }
+
+    /// <summary>Medida do cartão do relógio no PNG (modo --shot).</summary>
+    public string ShotClockReport(FrameworkElement root) => CurrentPage() is HomePage hp ? hp.ShotClockReport(root) : "";
+
+    /// <summary>Altura rolável da barra de seções (harness --shot --navscroll).</summary>
+    public double NavScrollMax() { _navScroll?.UpdateLayout(); return _navScroll?.ScrollableHeight ?? 0; }
+
+    /// <summary>Rola a barra de seções até o deslocamento pedido, sem animar (modo --shot).</summary>
+    public void ShotNavScroll(double offset)
+    {
+        if (_navScroll == null) return;
+        _navScroll.UpdateLayout();
+        _navScroll.ScrollToVerticalOffset(offset);
+        _navScroll.UpdateLayout();
+    }
+
+    /// <summary>Rola a página aberta até o deslocamento pedido, sem animar (modo --shot: o Início passa da altura).</summary>
+    public void ShotScroll(double offset)
+    {
+        if (CurrentPage() is not ICardPage { Scroller: { } sv }) return;
+        sv.UpdateLayout();
+        sv.ScrollToVerticalOffset(offset);
+        sv.UpdateLayout();
+    }
+
+
+    // ---------------- Harness de ciclo (--cycle) ----------------
+    /// <summary>Um clique de abrir/recolher, animado, para o harness exercitar o ciclo de verdade.</summary>
+    public void CycleToggle() { if (_st == St.Expanded) Collapse(); else Expand(); }
+
+    /// <summary>Caixa da silhueta em pixels da janela: o que cai fora dela é canvas e não pode ficar preto.</summary>
+    public System.Windows.Int32Rect CycleBox()
+    {
+        double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        double w = Math.Max(1, _layW), h = Math.Max(1, _layH), left = BodyLeft(w), top = _island.Margin.Top;
+        return new System.Windows.Int32Rect((int)Math.Floor(left * dpi), (int)Math.Floor(top * dpi),
+            (int)Math.Ceiling(w * dpi), (int)Math.Ceiling(h * dpi));
+    }
 
     IPage? CurrentPage() => _pageId != null && _pages.TryGetValue(_pageId, out var p) ? p : null;
 
@@ -2395,11 +2553,24 @@ public sealed class IslandWindow : Window
         if (_phase != Phase.Settled && _w.Settled && _h.Settled && _r.Settled
             && _miniO.Settled && _bannerO.Settled && _expO.Settled && _expS.Settled && _expY.Settled)
             _phase = Phase.Settled;
+        bool settledNow = _phase == Phase.Settled && !_settledPainted;
         EnsureLayout();          // medir uma vez por transição, nunca por quadro
+        if (settledNow)
+        {
+            // Estado final: a raiz é redesenhada do zero uma vez, com a região já no tamanho do repouso. Sem isto
+            // sobrava o desenho da transição (a "superfície antiga") nas bordas da silhueta nova.
+            _settledPainted = true;
+            _island.InvalidateVisual();
+            _root.InvalidateVisual();
+            RepaintWindow();
+        }
+        else if (_phase != Phase.Settled) _settledPainted = false;
         ApplyShape(w, h);        // escala do material + recorte/borda (geometria, sem layout)
         _mini.Opacity = Math.Clamp(_miniO.Value, 0, 1);
         _banner.Opacity = Math.Clamp(_bannerO.Value, 0, 1);
         _exp.Opacity = Math.Clamp(_expO.Value, 0, 1);
+        // A cápsula entra e sai junto com o conteúdo aberto: some no recolhido (ela não pertence à pílula).
+        _railHost.Opacity = Math.Clamp(_expO.Value, 0, 1);
         _expScale.ScaleX = _expScale.ScaleY = _expS.Value;
         _expShift.Y = _expY.Value;
         double stretch = Math.Min(Math.Abs(_dotX.Velocity) * 0.014, 14);   // squash & stretch da lente (vertical)
@@ -2417,7 +2588,7 @@ public sealed class IslandWindow : Window
         if (double.IsNaN(_lastLensC) || Math.Abs(lensC - _lastLensC) > 0.05)
         {
             _lastLensC = lensC;
-            var off = ((SolidColorBrush)K.Label).Color; var on = ((SolidColorBrush)K.White).Color;
+            var off = ((SolidColorBrush)K.Label).Color; var on = ((SolidColorBrush)K.Accent).Color;
             foreach (var kv in _navCenter)
             {
                 double near = Math.Clamp(1 - Math.Abs(lensC - kv.Value) / (LensH * 0.85), 0, 1);
@@ -2767,11 +2938,19 @@ public sealed class IslandWindow : Window
         if (!IsVisible) return false;
         if (!Native.GetCursorPos(out var pt)) return _island.IsMouseOver;
         var p = PointFromScreen(new Point(pt.X, pt.Y));
-        double w = Math.Max(1, _w.Value), h = Math.Max(1, _h.Value), left = (Width - w) / 2, top = _island.Margin.Top;
+        double w = Math.Max(1, _w.Value), h = Math.Max(1, _h.Value), left = BodyLeft(w), top = _island.Margin.Top;
         double rb = Math.Clamp(_r.Value, 0, Math.Min(w, h) / 2);
-        return Floating
+        bool inside = Floating
             ? InsideSilhouette(p.X - left, p.Y - top, w, h, rb)
             : InsideNotch(p.X - left, p.Y - top, w, h, Math.Min(11, Math.Max(0, h * 0.3)), rb);
+        if (inside) return true;
+        // A cápsula da barra também é "ilha" para o ponteiro: entrar nela não pode armar o recolhimento.
+        if (RailOn)
+        {
+            double lw = Math.Max(1, _layW), lh = Math.Max(1, _layH);
+            return InsideSilhouette(p.X - (BodyLeft(lw) + lw + RailGap), p.Y - top, RailW, lh, RailRadius);
+        }
+        return false;
     }
 
     /// <summary>
@@ -2841,26 +3020,15 @@ public sealed class IslandWindow : Window
         _bannerT.Stop(); _bannerT.Start();
     }
 
-    // ---------------- Pílula recolhida: LED pulsante ----------------
-    new bool IsActive()
-    {
-        if (S.IsOn("focus") && Svc.Focus.AnyRunning) return true;
-        if (S.IsOn("media") && Svc.Media.Playing && Svc.Media.Title.Length > 0) return true;
-        if (S.IsOn("ai") && (Svc.Agents.Attention != null || Svc.Agents.Working != null)) return true;
-        if (Svc.Camera.IsOn || Svc.Dictation.Listening) return true;
-        if (Svc.Audio.MicInUse && S.MonitorMicrophone) return true;
-        return false;
-    }
-
+    // ---------------- Pílula recolhida: horário + faixa ao vivo ----------------
     public void RefreshMini()
     {
-        // Com a ilha ABERTA a pílula e o LED estão em opacidade 0: recalcular a faixa ao vivo ali é trabalho para
-        // ninguém ver (o relógio do foco chama isto 4×/s e cada evento de mídia também). Quem volta ao recolhido
-        // chama RefreshMini no fim do SetState, então a pílula nunca aparece com dado velho.
+        // Com a ilha ABERTA a pílula está em opacidade 0: recalcular a faixa ao vivo ali é trabalho para ninguém ver
+        // (o relógio do foco chama isto 4×/s e cada evento de mídia também). Quem volta ao recolhido chama
+        // RefreshMini no fim do SetState, então a pílula nunca aparece com dado velho.
         if (_st == St.Expanded) return;
         // Os eventos de mídia chegam de tarefas assíncronas sem "await": uma exceção aqui sumiria sem deixar rastro. Por isso o log.
-        // UpdateLive antes do LED: é ele quem decide se a faixa ao vivo está ocupando o lugar do LED.
-        try { UpdateLive(); SetLed(IsActive()); UpdateClock(); }
+        try { UpdateLive(); UpdateClock(); }
         catch (Exception e) { Log.Write(e); }
         ScheduleTick();          // a faixa ao vivo pode ter mudado: 1 s para quem conta segundos, senão a virada do minuto
     }
@@ -2876,7 +3044,7 @@ public sealed class IslandWindow : Window
 
     static bool MediaPlaying() => S.IsOn("media") && Svc.Media.HasSession && Svc.Media.Playing && (Svc.Media.Title.Length > 0 || Svc.Media.App.Length > 0);
 
-    /// <summary>Decide o que a ilha recolhida mostra (mídia, timer ou os dois) e reorganiza a faixa quando isso muda.</summary>
+    /// <summary>Decide o que a ilha recolhida mostra (compromisso, mídia, timer, download ou combinação) e reorganiza a faixa quando isso muda.</summary>
     void UpdateLive()
     {
         bool media = MediaPlaying();
@@ -2914,30 +3082,31 @@ public sealed class IslandWindow : Window
             var prev = _live; _live = mode;
             Log.Write($"ilha recolhida: {prev} -> {mode} (mídia: sessão={Svc.Media.HasSession} tocando={Svc.Media.Playing} título=\"{Svc.Media.Title}\" app=\"{Svc.Media.App}\"; timer={(info == null ? "nenhum" : info.Kind.ToString())})");
             LayoutLive(mode);
-            bool first = _liveShown == Live.None && prev == Live.None && _ledOn == null;
+            // Só a primeira passada (abertura, com a pílula ainda nascendo) salta; dali em diante a faixa entra e
+            // sai animada. Sem isso a primeira faixa aparecia sem fade, e nos renders/"--shot" a opacidade ainda
+            // estaria em 0 quando a imagem é capturada.
+            bool first = !_liveReady;
+            _liveReady = true;
+            double o = mode == Live.None ? 0 : 1;
             if (first || !S.Animations)
-            {
-                MotionEngine.Jump(_miniLive, UIElement.OpacityProperty, mode == Live.None ? 0 : 1);
-                MotionEngine.Jump(_ledHost, UIElement.OpacityProperty, mode == Live.None ? 1 : 0);
-            }
+                MotionEngine.Jump(_miniLive, UIElement.OpacityProperty, o);
             else if (prev == Live.None || mode == Live.None)
-            {
-                MotionEngine.To(_miniLive, UIElement.OpacityProperty, mode == Live.None ? 0 : 1, Tz.Springs.Settle);
-                MotionEngine.To(_ledHost, UIElement.OpacityProperty, mode == Live.None ? 1 : 0, Tz.Springs.Settle);
-            }
+                MotionEngine.To(_miniLive, UIElement.OpacityProperty, o, Tz.Springs.Settle);
             else   // trocou de combinação: a faixa some e volta já reorganizada
             {
                 MotionEngine.Jump(_miniLive, UIElement.OpacityProperty, 0);
                 MotionEngine.To(_miniLive, UIElement.OpacityProperty, 1, Tz.Springs.Fade, 0.05);
             }
-            _liveShown = mode;
-            // Um único escritor da largura — e nunca durante uma transição em voo (a fase manda).
-            if (_st == St.Collapsed && _phase == Phase.Settled)
-            {
-                var (w, _, _) = Target(St.Collapsed);
-                if (S.Animations) _w.To(w, 0, 380, 24); else _w.Snap(w);
-                _loop.Kick();
-            }
+        }
+        // A largura segue a faixa e os textos dela ("9" virando "10 min", título novo). Vale também no meio do
+        // recolhimento: o SetState calcula a largura antes deste UpdateLive (o RefreshMini roda no fim dele), então
+        // sem isto a pílula ficava na largura do estado anterior e cortava ícone e texto nas bordas.
+        double before = _liveExtra;
+        MeasureLiveWidth();
+        if (_st == St.Collapsed && Math.Abs(_liveExtra - before) > 0.5)
+        {
+            if (S.Animations) { _w.To(CollapsedWidthNow, 0, 380, 24); _loop.Kick(); }
+            else _w.Snap(CollapsedWidthNow);
         }
         _miniEq.Running = (mode == Live.Media || mode == Live.Both) && _st == St.Collapsed && IsVisible && Svc.Media.Playing;
     }
@@ -2962,7 +3131,7 @@ public sealed class IslandWindow : Window
         {
             _agendaKey = key; _agendaSoon = soon;
             _aIcon.Child = Ico.Make("calendar", 15, soon ? K.Orange : Brushes.White, 1.8);
-            _aTitle.Text = Trim(string.IsNullOrWhiteSpace(ev.Title) ? "Compromisso" : ev.Title, 15);
+            _aTitle.Text = string.IsNullOrWhiteSpace(ev.Title) ? "Compromisso" : ev.Title;   // inteiro: a pílula mede e alarga
             _aTime.Foreground = soon ? K.Orange : K.Dim;
         }
         _aTime.Text = left.TotalSeconds <= 0 ? "agora" : left.TotalMinutes > 5 ? $"em {Math.Ceiling(left.TotalMinutes)} min" : "em " + K.Fmt(TimeSpan.FromSeconds(Math.Ceiling(left.TotalSeconds)));
@@ -3040,38 +3209,6 @@ public sealed class IslandWindow : Window
         else if (both) { _liveL.Children.Add(_tIcon); _liveL.Children.Add(_tText); _liveL.Children.Add(_tExtra); _liveR.Children.Add(_mIcon); _liveR.Children.Add(_miniEq); }
     }
 
-    void SetLed(bool active)
-    {
-        // Respiração só com a pílula visível E o LED ativo à mostra. Antes ela era ligada no LED verde mesmo
-        // quando ele estava com opacidade 0 (ocioso), e esse laço infinito — invisível — mantinha a ilha
-        // desenhando a taxa do monitor com nada mudando na tela.
-        // Com faixa ao vivo na pílula (mídia, timer, download, compromisso) o LED fica com opacidade 0:
-        // respirar ali é animar o que ninguém vê — e era isso que mantinha o laço aceso com música tocando.
-        bool pulse = active && S.Animations && _st == St.Collapsed && _live == Live.None;
-        if (pulse && !_ledPulsing)
-        {
-            _ledPulsing = true;
-            _ledIdle.StopPulse();     // ocioso: ponto neutro e imóvel (em repouso a ilha não respira)
-            _ledActive.Pulse(950);    // ativo: um pouco mais viva
-        }
-        else if (!pulse && _ledPulsing)
-        {
-            _ledPulsing = false;
-            _ledActive.StopPulse();   // nada anima o que ninguém vê: o laço dorme no repouso
-        }
-        if (_ledOn == active) return;
-        bool first = _ledOn == null;
-        _ledOn = active;
-        if (first || !S.Animations)
-        {
-            MotionEngine.Jump(_ledIdle, UIElement.OpacityProperty, active ? 0 : 1);
-            MotionEngine.Jump(_ledActive, UIElement.OpacityProperty, active ? 1 : 0);
-            return;
-        }
-        MotionEngine.To(_ledIdle, UIElement.OpacityProperty, active ? 0 : 1, Tz.Springs.Settle);
-        MotionEngine.To(_ledActive, UIElement.OpacityProperty, active ? 1 : 0, Tz.Springs.Settle);
-    }
-
     /// <summary>Um tique por segundo para tudo que só precisa da ordem dos segundos.</summary>
     void OnSlowTick()
     {
@@ -3112,8 +3249,6 @@ public sealed class IslandWindow : Window
     }
 
     void UpdateStats() => _statsText.Text = MotionStats.Line();
-
-    static string Trim(string s, int n) => s.Length > n ? s[..n] + "…" : s;
 
     // ---------------- Fullscreen monitoring ----------------
     static readonly HashSet<string> ScreenshotApps = new(StringComparer.OrdinalIgnoreCase)
@@ -3220,8 +3355,7 @@ public sealed class IslandWindow : Window
             Hub.HeldChanged -= _onRefresh;
             Eco.Changed -= _onEco;
             Svc.Media.Changed -= RefreshMini; Svc.Media.Changed -= ApplyAccent;
-            Svc.Battery.Changed -= RefreshMini; Svc.Audio.MicChanged -= RefreshMini; Svc.Camera.StateChanged -= RefreshMini;
-            Svc.Focus.Tick -= RefreshMini; Svc.Agents.Changed -= RefreshMini;
+            Svc.Focus.Tick -= RefreshMini;
             Svc.Downloads.Changed -= _onRefresh; Svc.Calendar.Changed -= _onRefresh;
         }
         catch (Exception ex) { Log.Write(ex); }

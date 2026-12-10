@@ -1,6 +1,8 @@
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
+using System.Windows.Documents;
 using System.Windows.Automation.Provider;
+using System.Windows.Controls.Primitives;
 using System.Windows.Markup;
 using System.Windows.Media.Animation;
 
@@ -11,12 +13,22 @@ public static class K
 {
     public static readonly FontFamily Icons = new("Segoe Fluent Icons, Segoe MDL2 Assets");
 
-    // Manrope embutida (pasta Fonts/, variável 200–800: um arquivo cobre Regular, Medium e SemiBold).
+    // Inter embutida, em INSTÂNCIAS ESTÁTICAS (Fonts/Inter-Regular|Medium|SemiBold|Bold.ttf): um arquivo por peso.
+    // A Manrope que estava aqui é uma fonte variável (tabela fvar): o WPF não instancia os eixos, então todo peso
+    // que não fosse o padrão era SINTETIZADO a partir do Regular — o traço engorda e perde a grade de pixels, que é
+    // o texto "pixelado" do print. Com arquivos estáticos, o peso vem do arquivo e não há síntese.
     // Se por algum motivo não carregar, cai para a fonte do Windows.
     static readonly Uri FontBase = new("pack://application:,,,/");
-    public static readonly FontFamily Font = new(FontBase, "./Fonts/#Manrope, Segoe UI Variable Text, Segoe UI");
-    public static readonly FontFamily FontMedium = new(FontBase, "./Fonts/#Manrope, Segoe UI Variable Text, Segoe UI");
-    public static readonly FontFamily FontSemi = new(FontBase, "./Fonts/#Manrope, Segoe UI Variable Display, Segoe UI");
+    public static readonly FontFamily Font = new(FontBase, "./Fonts/#Inter, Segoe UI Variable Text, Segoe UI");
+    public static readonly FontFamily FontMedium = Font;
+    public static readonly FontFamily FontSemi = Font;
+
+    /// <summary>Faces que o WPF registrou para a família embutida: prova de que cada peso vem de um arquivo
+    /// (400 Regular, 500 Medium, 600 SemiBold, 700 Bold) e não de síntese sobre o Regular.</summary>
+    public static string Faces() => string.Join(", ", Font.GetTypefaces()
+        .Where(t => t.TryGetGlyphTypeface(out _))
+        .Select(t => t.Weight.ToOpenTypeWeight() + (t.Style == FontStyles.Italic ? "i" : ""))
+        .Distinct().OrderBy(x => x));
     public static readonly FontFamily DisplayFont = FontSemi;
     public static readonly FontFamily Mono = new("Cascadia Mono, Consolas, Courier New");
 
@@ -30,28 +42,69 @@ public static class K
     // ---- Paleta "Cupertino Dark": cinzas neutros da Apple, hierarquia por tom e traço em branco translúcido.
     // Branco puro sobre preto puro "irradia" (o texto parece mais fino e qualquer degrau de pixel aparece):
     // o texto é um branco levemente suavizado sobre um fundo cinza muito escuro, como nos apps nativos.
-    public static readonly Brush Fg = Mk("#FFF2F2F5"), Dim = Mk("#FFB4B4BA"), Faint = Mk("#FF8E8E93"),
-        Card = Mk("#FF141417"), CardStrong = Mk("#FF232327"), Green = Mk("#FF30D158"),
-        Red = Mk("#FFFF453A"), Orange = Mk("#FFFF9F0A"), Clear = Brushes.Transparent,
-        Cyan = Mk("#FF64D2FF"), Purple = Mk("#FFBF5AF2"), Neon = Mk("#FF00D4AA");
+    // ---- Design System "Dark Luxury": preto profundo, vidro fumê e um único acento neon lime.
+    // Hierarquia por tom (texto → secundário → terciário → desativado), nunca por borda branca forte.
+    public static readonly Brush Fg = Mk("#FFF3F4F6"), Dim = Mk("#FFB7B9C0"), Faint = Mk("#FF92949A"),
+        Card = Mk("#FF141518"), CardStrong = Mk("#FF1E1F23"), Green = Mk("#FFA5F52B"),
+        Red = Mk("#FFFF5A4E"), Orange = Mk("#FFFFB020"), Clear = Brushes.Transparent,
+        Cyan = Mk("#FF8FE4FF"), Purple = Mk("#FFC08CFF"), Neon = Mk("#FFA5F52B");
 
-    // Acentos: azul de sistema em tudo que é interativo; o branco fica reservado para a ação primária.
-    public static readonly Brush Violet = Mk("#FFB566FF"), Sky = Mk("#FF64B5FF");
+    // Assinatura do software: verde-limão neon (indicadores ativos, progresso, seleção).
+    public static readonly Brush Accent = Mk("#FFA5F52B"), AccentDeep = Mk("#FF8CCF25"),
+        AccentSoft = Mk("#26A5F52B"), AccentGlow = Mk("#33A5F52B");
 
-    public static readonly Brush Surface = Elevation(), Stroke = Mk("#14FFFFFF"), StrokeHi = Mk("#2EFFFFFF"),
-        // Contorno dos cartões: branco leitoso opaco (1 px). O traço translúcido sumia sobre a superfície escura.
-        CardStroke = Mk("#FFECECEC"), CardStrokeHi = Mk("#FFFFFFFF"),
-        Accent = Mk("#FF0A84FF"), Label = Mk("#FF9A9AA0"), Muted = Mk("#FF6E6E73"),
-        Track = Mk("#FF26262A"), Raised = Mk("#FF1F1F23"), Knob = Mk("#FF5A5A60"),
-        White = Mk("#FFFFFFFF"), Ink = Mk("#FF0A0A0B"), Bg = Mk("#FF0F0F11");
+    // Cores secundárias de conteúdo (capa da mídia, água): não competem com o lime.
+    public static readonly Brush Violet = Mk("#FFC08CFF"), Sky = Mk("#FF8FE4FF");
 
-    /// <summary>Fundo da ilha no visual Solid Black: cinza bem escuro (nunca #000000, que gera serrilhado óptico no texto).</summary>
-    public static readonly Color BgColor = Color.FromRgb(0x0F, 0x0F, 0x11);
+    // ---- Grade de composição: todo cartão do app nasce do MESMO raio, do mesmo respiro interno e do mesmo vão.
+    // Mudar aqui muda Início, Mídia, Foco, Sistema... de uma vez, sem cada tela inventar o próprio espaçamento.
+    public const double Radius = 24;      // raio do cartão
+    // Respiro interno medido na referência congelada: conteúdo 32 px à esquerda do cartão (25,6 DIP) e 23 px no topo.
+    public const double Pad = 25.6;
+    public const double Gap = 16;         // vão entre cartões (20 px a 125%)
+    public static readonly Thickness CardPad = new(Pad, 18.4, Pad, 15.2);
 
-    /// <summary>Superfície de cartão: gradiente quase imperceptível de cima para baixo (todo material pega luz).</summary>
+    // ---- Ritmo vertical único das Configurações: um só conjunto de vãos para todos os cartões.
+    // Nenhum cartão escreve o próprio número: quem monta usa estes três e o cartão fecha logo depois do
+    // conteúdo (sobra no fim = CardPad.Bottom, nunca espaço para "preencher" a janela).
+    public const double GapLabel = 9.6;   // rótulo → controle, controle → texto de ajuda (12 px)
+    public const double GapRow = 9.6;     // entre linhas do mesmo grupo
+    public const double GapGroup = 16;    // entre grupos do cartão (2× o passo)
+
+    public static readonly Brush Surface = Elevation(), Stroke = Mk("#12FFFFFF"), StrokeHi = Mk("#1FFFFFFF"),
+        // Bordas dos painéis: branco a 15% (medido na referência: a borda do cartão sai #363636 sobre #171717).
+        // Continua longe de branco cheio; é o que lê como material e não como contorno.
+        CardStroke = Mk("#26FFFFFF"), CardStrokeHi = Mk("#3DFFFFFF"),
+        // Realce de mouse de uma linha inteira (Volume, Brilho, aparelhos). Um só pincel para o app todo.
+        RowHover = Mk("#1AFFFFFF"),
+        Label = Mk("#FF92949A"), Muted = Mk("#FF66686E"),
+        Track = Mk("#FF232529"), Raised = Mk("#FF1C1D21"), Knob = Mk("#FF2E3036"),
+        White = Mk("#FFFFFFFF"), Ink = Mk("#FF0A0A0B"), Bg = Mk("#FF08090B");
+
+    /// <summary>Fundo da ilha no visual Solid Black: preto profundo (nunca #000000, que gera serrilhado óptico no texto).</summary>
+    public static readonly Color BgColor = Color.FromRgb(0x08, 0x09, 0x0B);
+
+    /// <summary>Superfície de painel: vidro fumê translúcido com gradiente quase imperceptível de cima para baixo.</summary>
     static Brush Elevation()
     {
-        var g = new LinearGradientBrush(Color.FromRgb(0x1A, 0x1A, 0x1D), Color.FromRgb(0x14, 0x14, 0x16), 90);
+        // Cinza neutro com um sopro verde (a ref 1 mede #171717 no miolo do cartão; a ref 2 mede #2A2F22,
+        // porque o wallpaper verde-lima transparece no vidro. O tom azulado de antes saía #16171B).
+        var g = new LinearGradientBrush(Color.FromArgb(0xD9, 0x19, 0x1A, 0x18), Color.FromArgb(0xD2, 0x0E, 0x0F, 0x0D), 90);
+        g.Freeze();
+        return g;
+    }
+
+    /// <summary>
+    /// Palco dentro do cartão (relógio, faixa de dispositivos): branco a 3–4% que some para baixo, sem borda.
+    /// É mais suave que o branco chapado de antes, que desenhava um retângulo visível dentro do cartão.
+    /// </summary>
+    public static readonly Brush Inset = MakeInset();
+
+    static Brush MakeInset()
+    {
+        // A referência mede o palco interno quase no tom do cartão (#171716 sobre cartão #171717), separado
+        // só pela hairline: o branco a 4% de antes deixava o palco visivelmente mais claro que o cartão.
+        var g = new LinearGradientBrush(Color.FromArgb(0x05, 255, 255, 255), Color.FromArgb(0x00, 255, 255, 255), 90);
         g.Freeze();
         return g;
     }
@@ -59,7 +112,7 @@ public static class K
 
     public static SolidColorBrush Hex(string hex) => Mk(hex);
 
-    public static LinearGradientBrush AccentGradient => new(Color.FromRgb(0x0A, 0x84, 0xFF), Color.FromRgb(0x00, 0x71, 0xE3), 0);
+    public static LinearGradientBrush AccentGradient => new(Color.FromRgb(0xA5, 0xF5, 0x2B), Color.FromRgb(0x8C, 0xCF, 0x25), 0);
     public static LinearGradientBrush VioletGradient => new(Color.FromRgb(0xD0, 0x8C, 0xFF), Color.FromRgb(0xA8, 0x55, 0xF7), 0);
 
     const string Ns = "xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\"";
@@ -74,11 +127,15 @@ public static class K
   <Setter Property="Foreground" Value="White"/>
   <Setter Property="Cursor" Value="Hand"/>
   <Setter Property="Background" Value="Transparent"/>
+  <!-- O template agora respeita BorderBrush/Thickness (pílula de contorno do Iniciar). Sem estes dois
+       setters o botão herdava a borda cinza do tema do Windows e TODO botão ganhava contorno. -->
+  <Setter Property="BorderBrush" Value="Transparent"/>
+  <Setter Property="BorderThickness" Value="0"/>
   <Setter Property="Focusable" Value="False"/>
   <Setter Property="Template">
     <Setter.Value>
       <ControlTemplate TargetType="Button">
-        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding Tag}" Padding="{TemplateBinding Padding}" RenderTransformOrigin="0.5,0.5">
+        <Border x:Name="bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding Tag}" Padding="{TemplateBinding Padding}" RenderTransformOrigin="0.5,0.5">
           <Border.RenderTransform><ScaleTransform x:Name="sc"/></Border.RenderTransform>
           <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
@@ -155,14 +212,76 @@ public static class K
         => new() { Style = NumBoxStyle, Text = text, Width = 72, Height = 30, FontFamily = Mono, FontSize = 12, TextAlignment = TextAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center };
 
     // ---------- constructors ----------
-    public static TextBlock T(string text, double size = 12, Brush? fg = null, bool bold = false) => new()
+
+    /// <summary>
+    /// Tamanho de fonte que cai em pixel inteiro nas densidades reais do Windows (múltiplo de 4 DIP: 12 → 15 px a
+    /// 125%). Um corpo de 11,5 DIP vira 14,375 px e o ClearType não tem como assentar a letra no pixel — é o texto
+    /// "pixelado" do print. Números de display (≥ 20 DIP) ficam como estão: são grandes e não têm o problema.
+    /// Abaixo de 9 DIP o corpo é legenda mínima e não muda.
+    /// </summary>
+    public static double Snap(double size) => size switch
     {
-        Text = text, FontSize = size, Foreground = fg ?? Fg,
-        // Manrope é geométrica: no peso Regular o texto pequeno sai serrilhado em escala de cinza no Windows.
-        // Por isso o texto comum vai em Medium; títulos e números em SemiBold.
-        FontFamily = bold ? FontSemi : (size >= 20 ? FontMedium : Font),
-        FontWeight = bold ? FontWeights.SemiBold : (size >= 20 ? FontWeights.Normal : FontWeights.Medium), TextTrimming = TextTrimming.CharacterEllipsis
+        >= 20 => size,
+        <= 9 => size,
+        < 12.4 => 12,      // 15 px a 125%
+        < 13.2 => 12.8,    // 16 px
+        < 14 => 13.6,      // 17 px
+        < 14.8 => 14.4,    // 18 px
+        _ => 16            // 20 px
     };
+
+    /// <summary>Corpo do rótulo e do título de cartão: 18 px a 125% (medido na referência congelada).</summary>
+    public const double LabelSize = 14.4, TitleSize = 14.4;
+
+    /// <summary>Altura da caixa de linha dos rótulos de controle. Zero = a caixa natural da fonte.
+    /// Era 17,6 DIP com a Manrope; com a Inter a caixa natural a 12,8 DIP é ~15,5, e a altura forçada jogava a
+    /// tinta ~1,5 DIP abaixo do centro (o medidor acusou 18/15 nas abas laterais e 13/11 nos botões).</summary>
+    public const double LabelLine = 0;
+
+    /// <summary>
+    /// Rótulo de controle (chip, botão, item de barra lateral, pílula de valor): UM componente para todos.
+    /// A caixa de linha é fixa e o texto fica centrado por ela — nunca por padding ou margem óptica de cada
+    /// controle. Antes, um TextBlock dentro de um Border mais alto desenhava no topo da caixa, e cada chip tinha
+    /// um respiro vertical diferente; daí o texto baixo e com mais espaço embaixo do que em cima.
+    /// </summary>
+    public static TextBlock Lbl(string text, double size = LabelSize, Brush? fg = null, bool bold = true, double line = LabelLine)
+    {
+        var t = T(text, size, fg ?? Fg, bold);
+        t.TextTrimming = TextTrimming.None;
+        if (line > 0)
+        {
+            t.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+            t.LineHeight = line;
+        }
+        else
+        {
+            // A caixa natural da Inter põe a tinta ~1,5% do corpo abaixo do centro do controle (medido: 2 px
+            // num chip de 38 px). O respiro embaixo sobe a tinta exatamente essa metade — sem mexer em fonte.
+            // Corpo pequeno (chip, item da barra): a tinta cai ~1 px abaixo do centro do controle. Uma margem
+            // embaixo de 1,6 DIP sobe o texto exatamente 1 px (metade da margem), sem tocar na fonte.
+            if (size < 14) t.Margin = new Thickness(0, 0, 0, 0.8);
+        }
+        t.VerticalAlignment = VerticalAlignment.Center;
+        t.HorizontalAlignment = HorizontalAlignment.Center;
+        return t;
+    }
+
+    public static TextBlock T(string text, double size = 12, Brush? fg = null, bool bold = false)
+    {
+        size = Snap(size);
+        return new TextBlock
+        {
+            Text = text, FontSize = size, Foreground = fg ?? Fg,
+            // Texto comum em Medium e títulos em SemiBold: cada peso é um arquivo estático da Inter, então o WPF
+            // escolhe o desenho certo em vez de engrossar o Regular.
+            FontFamily = Font,
+            FontWeight = bold ? FontWeights.SemiBold : (size >= 20 ? FontWeights.Normal : FontWeights.Medium), TextTrimming = TextTrimming.CharacterEllipsis,
+            // Texto dentro de um controle mais alto (chip, pílula, botão) ficava colado no topo da caixa: o
+            // alinhamento padrão de TextBlock é topo. Centrado aqui, todo rótulo cai no meio do controle.
+            VerticalAlignment = VerticalAlignment.Center,
+            UseLayoutRounding = true
+        };
+    }
 
     /// <summary>Números grandes (timers, relógio): Manrope SemiBold com algarismos tabulares, que não "pulam" ao mudar.</summary>
     public static TextBlock Num(string text, double size, Brush? fg = null)
@@ -181,10 +300,10 @@ public static class K
         return sb.ToString();
     }
 
-    /// <summary>Rótulo de cartão: cinza secundário em caixa normal — a Apple não usa caixa alta espaçada.</summary>
-    public static TextBlock Cap(string text, double size = 11, Brush? fg = null)
+    /// <summary>Rótulo de cartão: cinza secundário, peso moderado e caixa normal (sem caixa alta espaçada).</summary>
+    public static TextBlock Cap(string text, double size = 11.5, Brush? fg = null)
     {
-        var t = T(text, Math.Max(size, 10.5), fg ?? Label, true);
+        var t = T(text, Math.Max(size, 10.5), fg ?? Label, false);
         t.TextTrimming = TextTrimming.None;
         return t;
     }
@@ -205,7 +324,7 @@ public static class K
   <Setter Property="Control.Template">
     <Setter.Value>
       <ControlTemplate>
-        <Border BorderBrush="#FF0A84FF" BorderThickness="2" CornerRadius="10" Margin="-3"/>
+        <Border BorderBrush="#FFA5F52B" BorderThickness="2" CornerRadius="10" Margin="-3"/>
       </ControlTemplate>
     </Setter.Value>
   </Setter>
@@ -231,10 +350,16 @@ public static class K
 
     public static Button TextBtn(string text, Action click, bool accent = false, double size = 12)
     {
+        // Altura fixa de 28 DIP (35 px a 125%) e rótulo K.Lbl: a caixa de linha é que centraliza, não o padding
+        // vertical — era ele que deixava o texto 2 px alto nos botões de ação ("Limpar histórico", "Downloads").
+        // Borda de 1 DIP transparente: a caixa de conteúdo fica 2 DIP menor (26 DIP = 32,5 px), então a linha de
+        // 20 px cai com a mesma folga em cima e embaixo. Sem ela, 35 px - 20 px davam 7,5 px de cada lado e o
+        // arredondamento empurrava o rótulo 1 px para baixo (o que a medição via como 2 px de diferença).
         var b = new Button
         {
-            Style = accent ? FillStyle : GhostStyle, Padding = new Thickness(13, 6, 13, 6), Tag = new CornerRadius(10),
-            Background = accent ? White : Card, Content = T(text, size, accent ? Ink : Fg, true)
+            Style = accent ? FillStyle : GhostStyle, Height = 28, Padding = new Thickness(13, 0, 13, 0), Tag = new CornerRadius(10),
+            BorderThickness = new Thickness(1), BorderBrush = Brushes.Transparent,
+            Background = accent ? White : Card, Content = Lbl(text, size, accent ? Ink : Fg, true)
         };
         AutomationProperties.SetName(b, text);
         Interaction.Press(b);
@@ -251,9 +376,75 @@ public static class K
         return t;
     }
 
-    public static Border CardBox(UIElement? child = null, double radius = 16, Thickness? pad = null) => new()
+    /// <summary>Brilho de topo dos painéis: branco a 8% no alto, caindo para nada. Pincel congelado, custo zero
+    /// por quadro — é o material de todos os cartões (o mesmo da referência do Início).</summary>
+    public static readonly Brush CardGlow = MakeCardGlow();
+
+    static Brush MakeCardGlow()
     {
-        Background = Surface, CornerRadius = new CornerRadius(Math.Max(radius, 12)), Padding = pad ?? new Thickness(16, 14, 16, 14), Child = child,
+        var b = new RadialGradientBrush(new GradientStopCollection
+        {
+            new GradientStop(Color.FromArgb(4, 255, 255, 255), 0),
+            new GradientStop(Color.FromArgb(1, 255, 255, 255), 0.45),
+            new GradientStop(Color.FromArgb(0, 255, 255, 255), 1)
+        })
+        { Center = new Point(0.5, 0), GradientOrigin = new Point(0.5, 0), RadiusX = 0.7, RadiusY = 0.85 };
+        b.Freeze();
+        return b;
+    }
+
+    /// <summary>Palco do painel: o halo de topo atrás do conteúdo. Todo cartão passa por aqui.</summary>
+    /// <param name="radius">Raio do cartão: o halo acompanha os cantos (um retângulo mostraria a quina por dentro).</param>
+    public static Grid GlassStage(UIElement content, double radius = 0)
+    {
+        var g = new Grid();
+        g.Children.Add(new Border { Background = CardGlow, CornerRadius = new CornerRadius(radius), IsHitTestVisible = false });
+        g.Children.Add(content);
+        return g;
+    }
+
+    /// <summary>
+    /// Linha de ações com colunas iguais: cada item cai no centro do próprio quinhão, então os controles ficam
+    /// espaçados por igual em qualquer largura — o padrão dos botões do player e do rodapé de ações.
+    /// </summary>
+    public static Grid Even(params UIElement[] items)
+    {
+        var g = new Grid();
+        for (int i = 0; i < items.Length; i++)
+        {
+            g.ColumnDefinitions.Add(new ColumnDefinition());
+            var fe = (FrameworkElement)items[i];
+            fe.HorizontalAlignment = HorizontalAlignment.Center;
+            fe.VerticalAlignment = VerticalAlignment.Center;
+            g.Children.Add(fe.At(col: i));
+        }
+        return g;
+    }
+
+    /// <summary>
+    /// Cabeçalho padrão de página: ícone + título e, à direita, um complemento (contagem, ação). É o mesmo do Início
+    /// em todas as telas — margem, tamanhos e peso de fonte saem daqui.
+    /// </summary>
+    public static Grid PageHead(string icon, string title, string? meta = null, UIElement? right = null)
+    {
+        var head = new Grid { Margin = new Thickness(4, 0, 4, 10) };
+        var left = new StackPanel { Orientation = Orientation.Horizontal };
+        left.Children.Add(Ico.Make(icon, 15, Fg, 1.8));
+        left.Children.Add(T(title, 13, Fg, true).M(8, 0, 0, 0).Vc());
+        if (meta is { Length: > 0 }) left.Children.Add(T(meta, 11.5, Muted).M(9, 1, 0, 0).Vc());
+        head.Children.Add(left);
+        if (right != null)
+        {
+            ((FrameworkElement)right).HorizontalAlignment = HorizontalAlignment.Right;
+            ((FrameworkElement)right).VerticalAlignment = VerticalAlignment.Center;
+            head.Children.Add(right);
+        }
+        return head;
+    }
+
+    public static Border CardBox(UIElement? child = null, double radius = Radius, Thickness? pad = null) => new()
+    {
+        Background = Surface, CornerRadius = new CornerRadius(Math.Max(radius, 12)), Padding = pad ?? CardPad, Child = child,
         BorderBrush = CardStroke, BorderThickness = new Thickness(1)
     };
 
@@ -289,7 +480,13 @@ public static class K
 
     public static T Vc<T>(this T el) where T : FrameworkElement { el.VerticalAlignment = VerticalAlignment.Center; return el; }
 
-    public static ScrollViewer Scroll(UIElement content) => SmoothScroll.Create(content);
+    /// <summary>Peso leve para números de display: o relógio e o temporizador da referência são finos, não pesados.</summary>
+    public static T Light<T>(this T el) where T : TextBlock { el.FontWeight = FontWeights.Light; return el; }
+
+    /// <summary>Peso explícito (o número de display de cada superfície segue a referência).</summary>
+    public static T Weight<T>(this T el, FontWeight w) where T : TextBlock { el.FontWeight = w; return el; }
+
+    public static ScrollViewer Scroll(UIElement content, bool edgeFade = true) => SmoothScroll.Create(content, edgeFade);
 
     /// <summary>
     /// Recorta o elemento com cantos arredondados de verdade. ClipToBounds num Border com CornerRadius recorta em retângulo,
@@ -318,6 +515,33 @@ public static class K
 /// Rolagem suave: cada giro da roda soma ao alvo acumulado (girar rápido anda mais) e a posição o persegue
 /// com suavização exponencial a cada frame — sem reiniciar animações.
 /// </summary>
+/// <summary>
+/// Degradê de fim de rolagem desenhado ACIMA do conteúdo, na camada de adorners. Faz o mesmo trabalho do
+/// OpacityMask sem custar o ClearType: o texto continua desenhado direto na tela, não num bitmap intermediário.
+/// </summary>
+sealed class EdgeFadeAdorner : Adorner
+{
+    public bool Top, Bottom;
+    public EdgeFadeAdorner(UIElement target) : base(target) { IsHitTestVisible = false; }
+
+    protected override void OnRender(DrawingContext dc)
+    {
+        double w = AdornedElement.RenderSize.Width, h = AdornedElement.RenderSize.Height;
+        if (h < 40 || (!Top && !Bottom)) return;
+        double f = Math.Min(26, h * 0.14);
+        var c = K.BgColor;
+        if (Top) dc.DrawRectangle(Fade(c, 255, 0), null, new Rect(0, 0, w, f));
+        if (Bottom) dc.DrawRectangle(Fade(c, 0, 255), null, new Rect(0, h - f, w, f));
+    }
+
+    static Brush Fade(Color c, byte from, byte to)
+    {
+        var b = new LinearGradientBrush(Color.FromArgb(from, c.R, c.G, c.B), Color.FromArgb(to, c.R, c.G, c.B), 90);
+        b.Freeze();
+        return b;
+    }
+}
+
 public static class SmoothScroll
 {
     const double PixelsPerDelta = 1.9;   // 120 de delta ≈ 228 px por "clique"
@@ -354,7 +578,7 @@ public static class SmoothScroll
         }
     }
 
-    public static ScrollViewer Create(UIElement content)
+    public static ScrollViewer Create(UIElement content, bool edgeFade = true)
     {
         var sv = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = content };
         // O conteúdo de um ScrollViewer continua sendo desenhado FORA da viewport: ao rolar, os pés dos cartões
@@ -363,31 +587,34 @@ public static class SmoothScroll
 
         // Bordas suaves: em vez de a próxima linha de cartões ser cortada a seco, ela some em degradê. Cada
         // borda só é esmaecida quando existe mais conteúdo para aquele lado (no topo do conteúdo nada é apagado).
-        bool masked = false, maskTop = false, maskBottom = false;
+        // O degradê é um adorner DESENHADO POR CIMA, nunca um OpacityMask: a máscara rasteriza a subárvore num
+        // bitmap e o ClearType morre (texto com AA cinza, o "pixelado" do print). Antes só as Configurações
+        // escapavam disso; agora Início, Mídia, Foco, Clipboard e o resto usam este mesmo caminho.
+        var fade = new EdgeFadeAdorner(sv);
+        bool fadeTop = false, fadeBottom = false;
         void SyncFade()
         {
+            if (!edgeFade) return;
             double h = sv.ActualHeight;
             bool top = sv.VerticalOffset > 0.5 && sv.ScrollableHeight > 0.5;
             bool bottom = sv.ScrollableHeight - sv.VerticalOffset > 0.5;
-            if (h < 40 || (!top && !bottom))
-            {
-                if (masked) { sv.OpacityMask = null; masked = false; }
-                maskTop = top; maskBottom = bottom;
-                return;
-            }
-            if (masked && top == maskTop && bottom == maskBottom) return;
-            masked = true; maskTop = top; maskBottom = bottom;
-            double f = Math.Min(14, h * 0.15);
-            var brush = new LinearGradientBrush(new GradientStopCollection
-            {
-                new GradientStop(Color.FromArgb((byte)(top ? 0 : 255), 0, 0, 0), 0),
-                new GradientStop(Colors.Black, top ? f / h : 0),
-                new GradientStop(Colors.Black, bottom ? 1 - f / h : 1),
-                new GradientStop(Color.FromArgb((byte)(bottom ? 0 : 255), 0, 0, 0), 1)
-            }, new Point(0, 0), new Point(0, 1));
-            brush.Freeze();
-            sv.OpacityMask = brush;
+            if (h < 40 || (!top && !bottom)) { top = bottom = false; }
+            if (top == fadeTop && bottom == fadeBottom) return;
+            fadeTop = top; fadeBottom = bottom;
+            fade.Top = top; fade.Bottom = bottom;
+            fade.InvalidateVisual();
         }
+        sv.Loaded += (_, _) =>
+        {
+            if (!edgeFade) return;
+            // GetAdorners devolve null quando não há nenhum: sem esta checagem o app morria no Loaded.
+            if (AdornerLayer.GetAdornerLayer(sv) is { } layer)
+            {
+                var list = layer.GetAdorners(sv);
+                if (list == null || !list.Contains(fade)) layer.Add(fade);
+            }
+            SyncFade();
+        };
         sv.SizeChanged += (_, _) => SyncFade();
         sv.ScrollChanged += (_, _) => SyncFade();
         var sink = new Sink(sv);
@@ -425,6 +652,12 @@ public sealed class PillSlider : FrameworkElement
     public Brush Fill { get => _fill; set { _fill = value; InvalidateVisual(); } }
     bool _showThumb;
     public bool ShowThumb { get => _showThumb; set { _showThumb = value; InvalidateVisual(); } }
+    /// <summary>Espessura do trilho (6 por padrão; as Configurações pedem o trilho fino da referência).</summary>
+    public double TrackHeight { get; set; } = 6;
+    /// <summary>Raio do thumb branco (6 por padrão).</summary>
+    public double ThumbRadius { get; set; } = 6;
+    /// <summary>Halo lime em volta do thumb (true por padrão; as Configurações usam só a bolinha branca).</summary>
+    public bool Halo { get; set; } = true;
     /// <summary>Cor do "bolinha" (por padrão branca); a página de Mídia usa a cor da capa.</summary>
     public Brush ThumbBrush { get; set; } = K.White;
 
@@ -442,14 +675,17 @@ public sealed class PillSlider : FrameworkElement
 
     protected override void OnRender(DrawingContext dc)
     {
-        double w = ActualWidth, h = 6, y = (ActualHeight - h) / 2;
-        dc.DrawRoundedRectangle(K.Track, null, new Rect(0, y, w, h), 3, 3);
+        double w = ActualWidth, h = Math.Clamp(TrackHeight, 1, 20), y = (ActualHeight - h) / 2, r = Math.Max(1, ThumbRadius);
+        dc.DrawRoundedRectangle(K.Track, null, new Rect(0, y, w, h), h / 2, h / 2);
         double fw = Math.Max(h, _v * w);
-        dc.DrawRoundedRectangle(Fill, null, new Rect(0, y, fw, h), 3, 3);
+        dc.DrawRoundedRectangle(Fill, null, new Rect(0, y, fw, h), h / 2, h / 2);
         if (_showThumb)
         {
-            double lo = Math.Min(4.5, w / 2), hi = Math.Max(lo, w - 4.5);   // controle estreito: sem máximo negativo
-            dc.DrawEllipse(ThumbBrush, null, new Point(Math.Clamp(_v * w, lo, hi), ActualHeight / 2), 4.5, 4.5);
+            double lo = Math.Min(r + 1, w / 2), hi = Math.Max(lo, w - r - 1);   // controle estreito: sem máximo negativo
+            var c = new Point(Math.Clamp(_v * w, lo, hi), ActualHeight / 2);
+            // Halo lime + bolinha branca: o indicador lê como peça física, sem borda dura.
+            if (Halo) dc.DrawEllipse(K.AccentGlow, null, c, r + 4, r + 4);
+            dc.DrawEllipse(ThumbBrush, null, c, r, r);
         }
     }
 
@@ -518,17 +754,46 @@ public sealed class PillSlider : FrameworkElement
 /// <summary>Circular usage ring gauge. Null value renders dashed track with "—" (never fabricates data).</summary>
 public sealed class RingGauge : FrameworkElement
 {
+    readonly Spring _shown = new(0);
+    readonly MotionLoop _loop;
     double? _v;
+    bool _fresh = true;
     public string Caption { get; set; } = "";
-    public double? Value { get => _v; set { _v = value; InvalidateVisual(); } }
+    /// <summary>Deslocamento vertical do percentual (deixa espaço para o ícone no topo do anel).</summary>
+    public double PercentOffsetY { get; set; }
 
-    public RingGauge() { Width = 54; Height = 54; }
+    public RingGauge()
+    {
+        Width = 64; Height = 64;
+        // Anel animado: o valor persegue o alvo com mola e o laço para sozinho quando assenta.
+        _loop = new MotionLoop(InvalidateVisual);
+        _loop.Add(_shown);
+    }
 
+    public double? Value
+    {
+        get => _v;
+        set
+        {
+            _v = value;
+            if (value == null) { _fresh = true; InvalidateVisual(); return; }
+            double v = Math.Clamp(value.Value, 0, 100);
+            if (_fresh || !Settings.Current.Animations) { _shown.Snap(v); _fresh = false; InvalidateVisual(); return; }
+            _shown.To(v, 0, 620, 44);
+            _loop.Kick();
+        }
+    }
+
+    /// <summary>0 = 100% (para testar/forçar o mínimo); o desenho parte do topo e anda no sentido horário.</summary>
+    double Shown => _fresh ? Math.Clamp(_v ?? 0, 0, 100) : Math.Clamp(_shown.Value, 0, 100);
+
+    float _dpi = 1;
     protected override void OnRender(DrawingContext dc)
     {
-        double s = Math.Min(ActualWidth, ActualHeight), r = s / 2 - 4;
+        _dpi = (float)VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        double s = Math.Min(ActualWidth, ActualHeight), r = s / 2 - 5.5;
         var c = new Point(ActualWidth / 2, ActualHeight / 2);
-        var track = new Pen(K.CardStrong, 4);
+        var track = new Pen(K.Track, 5);
         if (_v == null)
         {
             track.DashStyle = new DashStyle(new double[] { 1.2, 1.6 }, 0);
@@ -537,24 +802,208 @@ public sealed class RingGauge : FrameworkElement
         else
         {
             dc.DrawEllipse(null, track, c, r, r);
-            double pct = Math.Clamp(_v.Value, 0, 100);
-            Brush col = pct >= 95 ? K.Red : pct >= 80 ? K.Orange : K.White;
-            var pen = new Pen(col, 4) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
-            double ang = pct / 100 * 359.9 - 90;
-            var start = new Point(c.X, c.Y - r);
-            var end = new Point(c.X + r * Math.Cos(ang * Math.PI / 180), c.Y + r * Math.Sin(ang * Math.PI / 180));
-            var g = new StreamGeometry();
-            using (var ctx = g.Open())
+            double pct = Shown;
+            Brush col = pct >= 95 ? K.Red : pct >= 88 ? K.Orange : K.Accent;
+            var pen = new Pen(col, 5) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+            if (pct > 0.4)
             {
-                ctx.BeginFigure(start, false, false);
-                ctx.ArcTo(end, new Size(r, r), 0, pct > 50, SweepDirection.Clockwise, true, false);
+                double ang = pct / 100 * 359.9 - 90;
+                var start = new Point(c.X, c.Y - r);
+                var end = new Point(c.X + r * Math.Cos(ang * Math.PI / 180), c.Y + r * Math.Sin(ang * Math.PI / 180));
+                var g = new StreamGeometry();
+                using (var ctx = g.Open())
+                {
+                    ctx.BeginFigure(start, false, false);
+                    ctx.ArcTo(end, new Size(r, r), 0, pct > 50, SweepDirection.Clockwise, true, false);
+                }
+                dc.DrawGeometry(null, pen, g);
             }
-            dc.DrawGeometry(null, pen, g);
         }
-        string txt = _v == null ? "—" : $"{_v:0}%";
+        string txt = _v == null ? "—" : $"{Math.Round(Shown):0}%";
         var ft = new FormattedText(txt, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
-            new Typeface(K.Font, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal), 12, K.Fg, VisualTreeHelper.GetDpi(this).PixelsPerDip);
-        dc.DrawText(ft, new Point(c.X - ft.Width / 2, c.Y - ft.Height / 2));
+            new Typeface(K.Font, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal), Math.Max(11, s * 0.2), K.Fg, _dpi);
+        dc.DrawText(ft, new Point(c.X - ft.Width / 2, c.Y - ft.Height / 2 + PercentOffsetY));
+    }
+}
+
+/// <summary>
+/// Seletor suspenso do tema: mostra a opção atual e abre a lista completa num popup escuro.
+/// <para>Substitui o botão que ciclava as opções um clique por vez: numa webcam com 10 formatos, chegar ao
+/// último custava até 10 cliques — e cada clique reabria o dispositivo no formato intermediário. Aqui a lista
+/// mostra tudo de uma vez e a escolha vai direto ao formato pedido.</para>
+/// <para>Desenhado à mão (Border + Popup) em vez de ComboBox porque o ComboBox nativo traz o cromo claro do
+/// Windows, que não existe em nenhuma outra superfície do app.</para>
+/// </summary>
+public sealed class Dropdown : Border
+{
+    readonly string _name;
+    readonly TextBlock _value = K.T("", 11.5, K.Fg, true);
+    readonly Popup _popup;
+    readonly Border _panel;
+    readonly StackPanel _rows = new();
+    readonly List<(Border Row, TextBlock Text, TextBlock Check)> _itemRows = new();
+    string[] _items = { "Automática" };
+    int _sel;
+    bool _enabled = true;
+    long _closedTick;
+
+    /// <summary>Índice escolhido (0 = primeira opção). Dispara também nas setas do teclado.</summary>
+    public event Action<int>? Picked;
+    public int Selected => _sel;
+
+    /// <summary>Dica exibida quando o seletor está desabilitado (ex.: câmera desligada).</summary>
+    public string? DisabledHint { get; set; }
+
+    public Dropdown(string name)
+    {
+        _name = name;
+        Background = K.Card; BorderBrush = K.Stroke; BorderThickness = new Thickness(1);
+        CornerRadius = new CornerRadius(10); Padding = new Thickness(10, 0, 8, 0); Height = 30; Cursor = Cursors.Hand;
+
+        _value.VerticalAlignment = VerticalAlignment.Center;
+        _value.TextTrimming = TextTrimming.CharacterEllipsis;
+        var face = K.Cols("*", "auto");
+        face.Children.Add(_value);
+        face.Children.Add(K.Glyph("\uE70D", 9, K.Faint).At(col: 1).Vc().M(6, 0, 0, 0));
+        Child = face;
+
+        // O Border não recebe foco ao clique: sem o Focus() explícito, o teclado perdia o seletor depois de usar.
+        FK.Focusable(this, name);
+        MouseLeftButtonUp += (_, e) => { e.Handled = true; Focus(); if (_enabled) Tap(); };
+        MouseEnter += (_, _) => Background = K.CardStrong;
+        MouseLeave += (_, _) => Background = K.Card;
+        KeyDown += OnKey;
+
+        var scroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            MaxHeight = 236, Content = _rows
+        };
+        _panel = new Border
+        {
+            Background = K.CardStrong, BorderBrush = K.StrokeHi, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12), Padding = new Thickness(4), MinWidth = 180, Child = scroll
+        };
+        _popup = new Popup
+        {
+            PlacementTarget = this, Placement = PlacementMode.Bottom, VerticalOffset = 6,
+            StaysOpen = false, AllowsTransparency = true, PopupAnimation = PopupAnimation.Fade,
+            Child = _panel
+        };
+        // O clique que fecha o popup (fora dele) também chega no campo: sem este respiro, o seletor fecharia e
+        // reabriria no mesmo gesto.
+        _popup.Closed += (_, _) => _closedTick = Environment.TickCount64;
+    }
+
+    /// <summary>Troca rótulos e seleção. Rótulos iguais não reconstroem as linhas (reconstruir com o popup aberto perde o foco).</summary>
+    public void SetItems(IReadOnlyList<string> items, int selected, bool enabled)
+    {
+        if (!_items.SequenceEqual(items))
+        {
+            _items = items.ToArray();
+            _rows.Children.Clear(); _itemRows.Clear();
+            for (int i = 0; i < _items.Length; i++) AddRow(i);
+        }
+        _enabled = enabled;
+        Opacity = enabled ? 1 : 0.45;
+        ToolTip = enabled ? null : DisabledHint;
+        KeyboardNavigation.SetIsTabStop(this, enabled);
+        if (!enabled) Close();
+        _sel = Math.Clamp(selected, 0, Math.Max(0, _items.Length - 1));
+        Sync();
+    }
+
+    public void Close() => _popup.IsOpen = false;
+
+    void AddRow(int i)
+    {
+        var text = K.T(_items[i], 11.5, K.Dim);
+        var check = K.Glyph("\uE73E", 11, K.Accent);
+        check.Visibility = Visibility.Collapsed;
+        var g = K.Cols("*", "auto");
+        g.Children.Add(text.Vc());
+        g.Children.Add(check.At(col: 1).Vc().M(8, 0, 0, 0));
+        var row = new Border
+        {
+            CornerRadius = new CornerRadius(8), Padding = new Thickness(8, 0, 6, 0), Height = 28, Child = g,
+            Background = Brushes.Transparent, Cursor = Cursors.Hand
+        };
+        FK.Focusable(row, _items[i]);
+        int idx = i;
+        row.MouseLeftButtonUp += (_, e) => { e.Handled = true; Pick(idx); };
+        row.MouseEnter += (_, _) => row.Background = K.RowHover;
+        row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
+        row.KeyDown += (_, e) =>
+        {
+            switch (e.Key)
+            {
+                case Key.Enter or Key.Space: e.Handled = true; Pick(idx); break;
+                case Key.Escape: e.Handled = true; Close(); Focus(); break;
+                case Key.Down or Key.Up: e.Handled = true; Move(e.Key == Key.Down ? 1 : -1); break;
+            }
+        };
+        _rows.Children.Add(row);
+        _itemRows.Add((row, text, check));
+    }
+
+    void Sync()
+    {
+        string label = _items.Length == 0 ? "" : _items[_sel];
+        _value.Text = label;
+        AutomationProperties.SetName(this, _name + ": " + label);
+        for (int i = 0; i < _itemRows.Count; i++)
+        {
+            bool on = i == _sel;
+            var (row, text, check) = _itemRows[i];
+            text.Foreground = on ? K.Fg : K.Dim;
+            text.FontWeight = on ? FontWeights.SemiBold : FontWeights.Medium;
+            check.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            AutomationProperties.SetItemStatus(row, on ? "selecionado" : "");
+        }
+    }
+
+    void Tap()
+    {
+        // Reabrir no mesmo gesto que fechou é o único caso a evitar; fora dele o clique sempre alterna.
+        if (Environment.TickCount64 - _closedTick < 180) return;
+        if (_popup.IsOpen) { Close(); return; }
+        Open();
+    }
+
+    void Open()
+    {
+        if (_items.Length == 0) return;
+        _panel.Width = Math.Max(180, ActualWidth);
+        _popup.IsOpen = true;
+        if (_sel < _itemRows.Count) _itemRows[_sel].Row.Focus();
+    }
+
+    void Move(int d)
+    {
+        if (_items.Length == 0) return;
+        Pick((_sel + d + _items.Length) % _items.Length);
+    }
+
+    void Pick(int i)
+    {
+        bool changed = i >= 0 && i < _items.Length && i != _sel;
+        Close();
+        Focus();
+        if (!changed) { Sync(); return; }
+        _sel = i;
+        Sync();
+        Picked?.Invoke(i);
+    }
+
+    void OnKey(object sender, KeyEventArgs e)
+    {
+        if (!_enabled) return;
+        switch (e.Key)
+        {
+            case Key.Enter or Key.Space: e.Handled = true; Tap(); break;
+            case Key.Escape: if (_popup.IsOpen) { e.Handled = true; Close(); } break;
+            case Key.Down or Key.Up: e.Handled = true; Move(e.Key == Key.Down ? 1 : -1); break;
+        }
     }
 }
 
@@ -573,7 +1022,7 @@ public abstract class PageBase : IPage
     public virtual void Shown() { }
     public virtual void Hidden() { }
     public virtual bool KeepOpen => false;
-    /// <summary>Elemento que recebe o portador do matched geometry (o LED/tempo recolhido viaja até ele).</summary>
+    /// <summary>Elemento que recebe o portador do matched geometry (o ícone/tempo recolhido viaja até ele).</summary>
     public virtual FrameworkElement? Hero => null;
     /// <summary>Elementos que entram em cascata quando a página aparece (padrão: cartões e blocos de primeiro nível).</summary>
     public virtual IEnumerable<FrameworkElement> RevealTargets => Motion.Targets(Root);

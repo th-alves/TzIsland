@@ -23,7 +23,11 @@ public sealed class ProductivityPage : PageBase
     public ProductivityPage()
     {
         Root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         Root.RowDefinitions.Add(new RowDefinition { Height = K.GL("*") });
+
+        // Mesmo cabeçalho de página das outras telas; as abas e a barra de ações vêm logo abaixo.
+        Root.Children.Add(K.PageHead("pen", "Produtividade"));
 
         // Abas como "chips" com destaque branco que desliza (mesmo componente do Timer)
         _chipRow = new ChipRow(Tabs.Select(t => t.label), 74, 6) { HorizontalAlignment = HorizontalAlignment.Left };
@@ -32,8 +36,8 @@ public sealed class ProductivityPage : PageBase
         head.Margin = new Thickness(0, 0, 0, 10);
         head.Children.Add(_chipRow);
         head.Children.Add(_toolbar.At(col: 1).M(10, 0, 0, 0));
-        Root.Children.Add(head);
-        Root.Children.Add(_body.At(row: 1));
+        Root.Children.Add(head.At(row: 1));
+        Root.Children.Add(_body.At(row: 2));
         Select("notes", false);
     }
 
@@ -124,12 +128,12 @@ sealed class TasksView : PageBase
         g.Children.Add(K.IconBtn("\uE74D", "Excluir", () => { Svc.Tasks.Remove(t); Refresh(); }, 12, 28, 28, K.Dim).At(col: 3));
         return new Border
         {
-            Background = K.Card,
-            CornerRadius = new CornerRadius(11),
-            BorderBrush = K.Stroke,
+            Background = K.Surface,
+            CornerRadius = new CornerRadius(16),
+            BorderBrush = K.CardStroke,
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(6, 4, 6, 4),
-            Margin = new Thickness(0, 0, 0, 4),
+            Padding = new Thickness(9, 5, 7, 5),
+            Margin = new Thickness(0, 0, 0, 6),
             Child = g
         };
     }
@@ -206,12 +210,12 @@ sealed class AgendaView : PageBase
                 if (Svc.Calendar.IsLocal(e)) g.Children.Add(K.IconBtn("\uE711", "Remover", () => Svc.Calendar.RemoveLocal(ev), 11, 26, 24, K.Dim).At(col: 2));
                 _list.Children.Add(new Border
                 {
-                    Background = K.Card,
-                    CornerRadius = new CornerRadius(11),
-                    BorderBrush = K.Stroke,
+                    Background = K.Surface,
+                    CornerRadius = new CornerRadius(16),
+                    BorderBrush = K.CardStroke,
                     BorderThickness = new Thickness(1),
-                    Padding = new Thickness(10, 7, 8, 7),
-                    Margin = new Thickness(0, 0, 0, 4),
+                    Padding = new Thickness(13, 8, 9, 8),
+                    Margin = new Thickness(0, 0, 0, 6),
                     Child = g
                 });
             }

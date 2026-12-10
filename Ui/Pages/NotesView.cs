@@ -13,14 +13,15 @@ sealed class NotesView : PageBase
 {
     static readonly CultureInfo Pt = new("pt-BR");
     static readonly Brush EditorBg = K.Card, EditorStroke = K.Stroke, Hover = K.Raised,
-        CodeBg = K.CardStrong, Selection = K.Hex("#FF4A6CF7");
+        CodeBg = K.CardStrong, Selection = K.Hex("#66A5F52B");
     const double HeadingSize = 17, BodySize = 13;
 
     readonly RichTextBox _edit = new();
     readonly Border _editorCard;
     readonly TextBlock _hint = K.T("Escreva sua anotação…", BodySize, K.Muted);
     readonly Grid _layout = K.Cols("auto", "auto", "*");
-    readonly Border _leftHost = new() { Width = 236 }, _divider = new() { Width = 1, Margin = new Thickness(14, 2, 14, 2), Background = K.Stroke };
+    // Respiro em vez de traço: a separação entre a lista e o editor é espaço, não linha.
+    readonly Border _leftHost = new() { Width = 236 }, _divider = new() { Width = 12, Background = Brushes.Transparent, IsHitTestVisible = false };
     readonly UniformGrid _format = new() { Columns = 4, VerticalAlignment = VerticalAlignment.Top };
     readonly StackPanel _list = new();
     readonly Dictionary<string, Button> _fmtBtns = new();
@@ -56,7 +57,7 @@ sealed class NotesView : PageBase
         edGrid.Children.Add(_maxBtn);
         _editorCard = new Border
         {
-            Background = EditorBg, BorderBrush = EditorStroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(18),
+            Background = EditorBg, BorderBrush = EditorStroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(22),
             Padding = new Thickness(16, 12, 14, 12), Child = edGrid, Cursor = Cursors.IBeam
         };
         _editorCard.MouseLeftButtonDown += (_, e) => { if (e.OriginalSource == _editorCard || e.OriginalSource == edGrid) { IslandWindow.Instance?.EnableKeyboard(); _edit.Focus(); _edit.CaretPosition = _edit.Document.ContentEnd; } };
@@ -105,11 +106,11 @@ sealed class NotesView : PageBase
     {
         var g = K.Cols("auto", "auto", "auto", "*", "auto");
         g.Children.Add(_count.Vc().M(0, 0, 10, 0));
-        g.Children.Add(new Border { Width = 1, Height = 16, Background = K.Stroke, Margin = new Thickness(0, 0, 10, 0) }.At(col: 1).Vc());
+        g.Children.Add(new Border { Width = 8, Background = Brushes.Transparent, IsHitTestVisible = false }.At(col: 1).Vc());
 
         // Alternador [lista | Aa]
         var seg = new Grid { Height = 28 };
-        seg.Children.Add(new Border { CornerRadius = new CornerRadius(14), Background = K.Hex("#FF1C1C1E"), BorderBrush = EditorStroke, BorderThickness = new Thickness(1) });
+        seg.Children.Add(new Border { CornerRadius = new CornerRadius(14), Background = K.Raised, BorderBrush = EditorStroke, BorderThickness = new Thickness(1) });
         var segIn = new Grid { Margin = new Thickness(2) };
         segIn.Children.Add(_segHl);
         var row = new StackPanel { Orientation = Orientation.Horizontal };
@@ -149,7 +150,7 @@ sealed class NotesView : PageBase
 
     static Button RoundBtn(string icon, string tip, Action click, double size, double ico, bool solid = false)
     {
-        var bg = solid ? K.Hex("#FFF5F5F7") : K.Hex("#FF2C2C2E");
+        var bg = solid ? K.White : K.Raised;
         var b = new Button
         {
             Style = K.Ghost, Width = size, Height = size, Tag = new CornerRadius(size / 2), Background = bg,
@@ -175,8 +176,8 @@ sealed class NotesView : PageBase
 
     void SetSaved(bool saved)
     {
-        _savedDot.Background = saved ? K.Hex("#FF2C2C2E") : Brushes.Transparent;
-        _savedDot.BorderBrush = K.Hex("#FF3A3A3E"); _savedDot.BorderThickness = new Thickness(saved ? 0 : 1);
+        _savedDot.Background = saved ? K.Raised : Brushes.Transparent;
+        _savedDot.BorderBrush = K.Stroke; _savedDot.BorderThickness = new Thickness(saved ? 0 : 1);
         _savedDot.Child = saved ? Ico.Make("check", 13, K.Label, 2.2) : K.T("…", 12, K.Muted, true).Vc();
         if (_savedDot.Child is FrameworkElement fe) fe.HorizontalAlignment = HorizontalAlignment.Center;
         _savedDot.ToolTip = saved ? (_cur != null ? "Salvo às " + _cur.Updated.ToString("HH:mm", Pt) : "Salvo") : "Salvando…";

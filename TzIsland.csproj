@@ -10,7 +10,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>TzIsland</AssemblyName>
     <RootNamespace>TzIsland</RootNamespace>
-    <Version>3.7.1</Version>
+    <Version>3.7.2</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\TzIsland.ico</ApplicationIcon>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -57,6 +57,8 @@
     <!-- Manrope (OFL): fonte moderna embutida, não depende de nada instalado no Windows -->
     <Resource Include="Fonts\*.ttf" />
     <Resource Include="Assets\TzIsland.ico" />
+    <!-- Logo real do app (a mesma arte do executável): barra de título, marca da sidebar e prévia da ilha. -->
+    <Resource Include="Assets\icon-256.png" />
     <None Include="Fonts\LICENSE-Manrope.txt" />
   </ItemGroup>
 

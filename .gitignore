@@ -31,3 +31,11 @@ shots/
 !.taskless/bin/
 !.taskless/bin/cli.mjs
 !.taskless/bin/cli.lock.json
+
+# Browserless (docs/BROWSERLESS.md): a fonte da ferramenta é versionada; node_modules fica fora
+!tools/browserless/
+!tools/browserless/**
+tools/browserless/node_modules/
+
+# .env local (token do Browserless): só o .env.example é versionado
+.env

@@ -188,17 +188,22 @@ public sealed class CardBoard
     readonly int _cols;
     readonly Func<int, double>? _rowMin;
     readonly bool _lastRowStar;
+    readonly bool _starRows;                 // linhas dividem a altura da grade (cartões de uma coluna acompanham o vizinho mais alto)
+    readonly double _gap;                    // respiro entre cartões vizinhos (metade de cada lado)
     List<MovableCard> _cards = new();
 
     public IReadOnlyList<MovableCard> Cards => _cards;
     public bool Contains(CardHolder h) => h.Parent == Host;
 
-    public CardBoard(int cols, string[] widths, Func<int, double>? rowMin = null, bool lastRowStar = false)
+    /// <param name="starRows">As linhas repartem a altura da grade. Com um cartão ocupando as duas linhas, ele define a
+    /// altura e os cartões da outra coluna esticam até ela: topos e bases alinhados, sem vão maior entre um par do que
+    /// entre os demais.</param>
+    public CardBoard(int cols, string[] widths, Func<int, double>? rowMin = null, bool lastRowStar = false, double gap = 4, bool starRows = false)
     {
-        _cols = cols; _rowMin = rowMin; _lastRowStar = lastRowStar;
+        _cols = cols; _rowMin = rowMin; _lastRowStar = lastRowStar; _starRows = starRows; _gap = gap;
         // Respiro dentro do viewport de rolagem: sem isto a elevação (Lift) e a escala do hover dos cartões da
         // primeira linha e das bordas eram recortadas pelo ScrollViewer, passando "por baixo" do topo da ilha.
-        Host.Margin = new Thickness(4, 8, 4, 4);
+        Host.Margin = new Thickness(0, 4, 0, 0);
         foreach (var w in widths) Host.ColumnDefinitions.Add(new ColumnDefinition { Width = K.GL(w) });
     }
 
@@ -208,6 +213,10 @@ public sealed class CardBoard
         if (!force && list.Count == _cards.Count
             && list.Select(c => c.Id).SequenceEqual(_cards.Select(c => c.Id))
             && list.All(c => c.Holder.Parent == Host)) return;
+
+        // A altura explícita de uma medição anterior (página preenchida) não vale para a lista nova: voltar a NaN
+        // deixa a grade medir a altura natural e decidir de novo se os cartões cabem ou precisam de rolagem.
+        Host.Height = double.NaN;
 
         animate &= Settings.Current.Animations && Host.IsLoaded;
 
@@ -255,14 +264,17 @@ public sealed class CardBoard
         for (int i = 0; i < rows; i++)
             Host.RowDefinitions.Add(new RowDefinition
             {
-                Height = _lastRowStar && i == rows - 1 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto,
+                Height = _starRows ? new GridLength(1, GridUnitType.Star)
+                    : _lastRowStar && i == rows - 1 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto,
                 MinHeight = _rowMin?.Invoke(i) ?? 0
             });
 
         foreach (var (c, r, col, cs, rs) in cells)
         {
             var h = c.Holder;
-            h.Margin = new Thickness(col == 0 ? 0 : 4, r == 0 ? 0 : 4, col + cs >= _cols ? 0 : 4, 0);
+            // Vão igual nos dois sentidos: _gap é a distância entre cartões, então cada lado cede metade nas laterais
+            // (antes o vão horizontal era o dobro do vertical e a grade lia torta).
+            h.Margin = new Thickness(col == 0 ? 0 : _gap / 2, r == 0 ? 0 : _gap, col + cs >= _cols ? 0 : _gap / 2, 0);
             Grid.SetRow(h, r); Grid.SetColumn(h, col); Grid.SetRowSpan(h, rs); Grid.SetColumnSpan(h, cs);
             Host.Children.Add(h);
         }
@@ -337,7 +349,7 @@ public sealed class CardHolder : Grid
 
         _dim = new Shapes.Rectangle
         {
-            RadiusX = 18, RadiusY = 18, Opacity = 0, IsHitTestVisible = false,
+            RadiusX = 24, RadiusY = 24, Opacity = 0, IsHitTestVisible = false,
             Fill = K.Hex("#E6050506"),
             Stroke = new SolidColorBrush(Color.FromArgb(110, 255, 255, 255)),
             StrokeThickness = 1.2,
@@ -348,7 +360,7 @@ public sealed class CardHolder : Grid
         _hit = new Border
         {
             Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)),   // quase invisível, mas capta o mouse
-            CornerRadius = new CornerRadius(18),
+            CornerRadius = new CornerRadius(24),
             BorderBrush = K.Hex("#2EFFFFFF"), BorderThickness = new Thickness(1),
             Cursor = Cursors.SizeAll, Visibility = Visibility.Collapsed
         };

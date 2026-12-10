@@ -14,19 +14,56 @@ public static class FK
         return Color.FromArgb((byte)(a.A + (b.A - a.A) * t), (byte)(a.R + (b.R - a.R) * t), (byte)(a.G + (b.G - a.G) * t), (byte)(a.B + (b.B - a.B) * t));
     }
 
-    /// <summary>Cartão da página: superfície índigo, borda fina, elevação ao passar o mouse.</summary>
-    public static Border Card(UIElement child, double radius = 18)
+    /// <summary>Rim lime do cartão: brilho verde-lima na borda, mais forte em cima (como nas referências).
+    /// Um pincel congelado, desenhado uma vez — nada é recalculado por quadro e não existe blur vivo.</summary>
+    static readonly Brush LimeRim = MakeLimeRim();
+
+    static Brush MakeLimeRim()
+    {
+        var g = new LinearGradientBrush(new GradientStopCollection
+        {
+            new GradientStop(Color.FromArgb(0x5C, 0xA5, 0xF5, 0x2B), 0),
+            new GradientStop(Color.FromArgb(0x26, 0xA5, 0xF5, 0x2B), 0.45),
+            new GradientStop(Color.FromArgb(0x14, 0xA5, 0xF5, 0x2B), 1)
+        }, 90);
+        g.Freeze();
+        return g;
+    }
+
+    /// <summary>Cartão da página: vidro fumê translúcido, halo de topo, rim lime, borda hairline e elevação ao
+    /// passar o mouse. Raio, respiro e halo vêm de <see cref="K"/>: é o único material de cartão do app.
+    /// `glow: false` desliga só o halo (o cartão de mídia não pode pintar um retângulo atrás do título:
+    /// a arte opaca cobre metade do halo e a metade visível já começa no pico dele).</summary>
+    public static Border Card(UIElement child, double radius = K.Radius, bool glow = true)
     {
         var border = new SolidColorBrush(((SolidColorBrush)K.CardStroke).Color);
         var tt = new TranslateTransform();
         var sc = new ScaleTransform(1, 1);
+        // Anel lime por FORA da borda hairline: 1 DIP e canto +1. Ele acompanha o Padding que a página
+        // aplicar depois (o cartão pode ter respiro próprio), daí o ajuste no primeiro layout.
+        var rim = new Border
+        {
+            CornerRadius = new CornerRadius(radius + 1), BorderBrush = LimeRim, BorderThickness = new Thickness(1),
+            IsHitTestVisible = false
+        };
+        var stage = glow ? K.GlassStage(child, radius) : child;
+        var face = new Grid();
+        face.Children.Add(rim);
+        face.Children.Add(stage);
         var card = new Border
         {
-            Background = K.Surface, CornerRadius = new CornerRadius(radius), Padding = new Thickness(16, 14, 16, 14),
-            BorderBrush = border, BorderThickness = new Thickness(1), Child = child,
+            Background = K.Surface, CornerRadius = new CornerRadius(radius), Padding = K.CardPad,
+            BorderBrush = border, BorderThickness = new Thickness(1), Child = face,
             RenderTransformOrigin = new Point(0.5, 0.5),
             RenderTransform = new TransformGroup { Children = { sc, tt } }
         };
+        void FitRim()
+        {
+            var p = card.Padding;
+            var m = new Thickness(-(p.Left + 1), -(p.Top + 1), -(p.Right + 1), -(p.Bottom + 1));
+            if (rim.Margin != m) rim.Margin = m;   // só quando o respiro muda (zero trabalho por quadro)
+        }
+        card.SizeChanged += (_, _) => FitRim();
         // Hover com mola e posse: sair e voltar rápido não salta (antes era storyboard "To" sem "From").
         Interaction.Lift(card, Tz.Dist.Lift, on => Interaction.Tint(
             border,
@@ -35,15 +72,18 @@ public static class FK
         return card;
     }
 
-    /// <summary>Cabeçalho do cartão: ícone cinza + rótulo curto em caixa normal.</summary>
-    public static StackPanel Header(string glyph, string title) => Header(K.Glyph(glyph, 11, K.Label), title);
+    /// <summary>Cabeçalho do cartão: ícone cinza + rótulo curto em caixa normal. `size` sobe o rótulo em cartões
+    /// maiores (o padrão continua o mesmo em todas as telas).</summary>
+    public static StackPanel Header(string glyph, string title, double size = 11.5) => Header(K.Glyph(glyph, 11, K.Label), title, size);
 
-    public static StackPanel Header(UIElement icon, string title)
+    public static StackPanel Header(UIElement icon, string title, double size = 11.5)
     {
         var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         if (icon is FrameworkElement fe) { fe.Margin = new Thickness(0, 0, 7, 0); fe.VerticalAlignment = VerticalAlignment.Center; }
         sp.Children.Add(icon);
-        sp.Children.Add(K.Cap(title).Vc());
+        // Rótulo do cartão em cinza-claro: na referência o título do painel é o texto mais claro do cartão
+        // (o cinza secundário de antes sumia contra o fundo).
+        sp.Children.Add(K.Cap(title, size, K.Dim).Vc());
         return sp;
     }
 
@@ -112,7 +152,9 @@ public static class FK
 
     public static Button RoundButton(UIElement content, string tip, Action click, double size, Brush bg)
     {
-        var b = new Button { Style = K.Fill, Width = size, Height = size, Background = bg, Tag = new CornerRadius(size / 2), ToolTip = tip, Content = content };
+        // Padding 0: o tema do Windows entrega 1,1,1,1 no Button, o que descentraliza o glifo em 1 DIP para
+        // cima/esquerda em todo alvo redondo (o caso visível era o anel do play, que além disso era recortado).
+        var b = new Button { Style = K.Fill, Width = size, Height = size, Padding = new Thickness(0), Background = bg, Tag = new CornerRadius(size / 2), ToolTip = tip, Content = content };
         Accessible(b, tip);
         Interaction.Press(b);
         b.Click += (_, _) => click();
@@ -159,7 +201,7 @@ public sealed class RingProgress : FrameworkElement
 
     static Pen Mk(Brush b, double t) => new(b, t) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
 
-    static readonly Brush Arc = Brushes.White;
+    static readonly Brush Arc = K.Accent;
     // O pincel do arco não muda por quadro: antes um Pen novo era alocado a cada redesenho do anel.
     static readonly Pen ArcPen = NewArcPen();
 
@@ -189,7 +231,7 @@ public sealed class RingProgress : FrameworkElement
         dc.DrawGeometry(null, ArcPen, g);
         if (_glow > 0.02)
         {
-            var halo = new SolidColorBrush(Color.FromArgb((byte)(90 * _glow), 255, 255, 255));
+            var halo = new SolidColorBrush(Color.FromArgb((byte)(110 * _glow), 0xA5, 0xF5, 0x2B));
             dc.DrawEllipse(halo, null, end, 6 + 3 * _glow, 6 + 3 * _glow);
         }
     }
@@ -214,11 +256,13 @@ public sealed class Waveform : FrameworkElement
     static Brush[] BuildFills()
     {
         var res = new Brush[N];
+        var lime = Color.FromRgb(0xA5, 0xF5, 0x2B);
         for (int i = 0; i < N; i++)
         {
+            // Da esquerda para a direita: lime cheio → lime apagado → cinza do trilho (como na referência).
             double t = i / (double)(N - 1);
-            byte v = (byte)(245 - 175 * Math.Pow(t, 0.8));
-            var b = new SolidColorBrush(Color.FromRgb(v, v, v)); b.Freeze(); res[i] = b;
+            var b = new SolidColorBrush(t < 0.5 ? FK.Lerp(lime, Color.FromRgb(0x6E, 0x8D, 0x2A), t * 2) : FK.Lerp(Color.FromRgb(0x6E, 0x8D, 0x2A), Color.FromRgb(0x3A, 0x3C, 0x42), (t - 0.5) * 2));
+            b.Freeze(); res[i] = b;
         }
         return res;
     }
@@ -251,6 +295,10 @@ public sealed class DropGlyph : FrameworkElement
     public Action? Clicked { get; set; }
     /// <summary>Escala do desenho da gota (0 = automática pelo tamanho do elemento). A área de clique é sempre o elemento inteiro.</summary>
     public double VisualScale { get; set; }
+
+    /// <summary>Largura real do TRAÇO (a geometria vai de 1,2 a 10,8 no espaço local, mais a espessura do traço).
+    /// Quem posiciona a fileira precisa disto: a célula é maior que o desenho.</summary>
+    public double InkWidth => 9.6 * (VisualScale > 0 ? VisualScale : 1) + 1.25;
 
     public DropGlyph()
     {
@@ -294,7 +342,9 @@ public sealed class DropGlyph : FrameworkElement
         dc.PushTransform(new TranslateTransform(ActualWidth / 2, ActualHeight / 2));
         dc.PushTransform(new ScaleTransform(sc, sc));
         dc.PushTransform(new TranslateTransform(-6, -8));
-        var outline = new Pen(_fill.Value > 0.5 ? K.Sky : K.Muted, 1.1) { LineJoin = PenLineJoin.Round };
+        // Vazia lê como alvo (cinza claro) e cheia como água (azul): com o traço escuro de antes a fileira de gotas
+        // sumia no cartão e parecia um divisor pontilhado, não oito copos para tocar.
+        var outline = new Pen(_fill.Value > 0.5 ? K.Sky : K.Faint, 1.25) { LineJoin = PenLineJoin.Round };
         dc.DrawGeometry(null, outline, Shape);
         double f = Math.Clamp(_fill.Value, 0, 1.2);
         if (f > 0.01)
@@ -376,9 +426,10 @@ public sealed class SwitchToggle : FrameworkElement
     protected override void OnRender(DrawingContext dc)
     {
         double w = ActualWidth, h = ActualHeight, t = Math.Clamp(_x.Value, 0, 1);
-        var off = Color.FromRgb(0x3A, 0x3A, 0x3E);
-        var on = Color.FromRgb(0x30, 0xD1, 0x58);
+        var off = Color.FromRgb(0x23, 0x25, 0x29);
+        var on = Color.FromRgb(0xA5, 0xF5, 0x2B);
         dc.DrawRoundedRectangle(new SolidColorBrush(FK.Lerp(off, on, t)), null, new Rect(0, 0, w, h), h / 2, h / 2);
+        dc.DrawRoundedRectangle(null, new Pen(K.Stroke, 1), new Rect(0.5, 0.5, w - 1, h - 1), h / 2, h / 2);
         double d = h - 6, stretch = Math.Clamp(_stretch.Value, 0, 1.3) * 7;
         double x = 3 + (w - d - 6) * _x.Value;
         double left = x - (_on ? stretch : 0), width = d + stretch;
@@ -392,32 +443,38 @@ public sealed class ChipRow : Grid
     // Camadas (de baixo para cima): pílulas escuras -> lente branca que desliza -> textos (que recebem o clique).
     // O texto fica ACIMA da lente e muda de cor conforme a lente passa por ele, igual à barra de seções.
     readonly List<(Border hit, SolidColorBrush fg)> _chips = new();
-    readonly Border _hl = new() { Background = K.Knob, CornerRadius = new CornerRadius(14), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Height = 28, IsHitTestVisible = false };
+    // Tamanho e raio da lente saem do chipHeight no construtor; aqui só o material.
+    readonly Border _hl = new() { Background = K.AccentSoft, BorderBrush = K.AccentGlow, BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
     readonly Spring _x = new(0), _o = new(0);
     readonly MotionLoop _loop;
     readonly TranslateTransform _tt = new();
     readonly ScaleTransform _hlScale = new(1, 1);
-    readonly double _w, _gap;
+    // Cores das duas pontas do texto do chip: constantes (antes eram lidas do pincel a cada quadro).
+    static readonly Color TextOn = ((SolidColorBrush)K.Accent).Color, TextOff = ((SolidColorBrush)K.Label).Color;
+    readonly double _w, _gap, _h;
     int _sel = -1;
     public event Action<int>? Picked;
 
-    public ChipRow(IEnumerable<string> labels, double chipWidth = 52, double gap = 7)
+    /// <param name="chipHeight">Altura da pílula (o raio é sempre metade). O padrão da ilha é 28; o Mix usa
+    /// chips maiores porque o cartão é estreito e alto, e os de 28 ficavam perdidos no meio.</param>
+    /// <param name="fontSize">Corpo do rótulo do chip (padrão 12).</param>
+    public ChipRow(IEnumerable<string> labels, double chipWidth = 52, double gap = 7, double chipHeight = 28, double fontSize = 12)
     {
-        _w = chipWidth; _gap = gap;
-        Height = 28; HorizontalAlignment = HorizontalAlignment.Center;
+        _w = chipWidth; _gap = gap; _h = chipHeight;
+        Height = chipHeight; HorizontalAlignment = HorizontalAlignment.Center;
         var labs = labels.ToList();
 
         var baseRow = new StackPanel { Orientation = Orientation.Horizontal, IsHitTestVisible = false };
         for (int i = 0; i < labs.Count; i++)
             baseRow.Children.Add(new Border
             {
-                Width = chipWidth, Height = 28, CornerRadius = new CornerRadius(14), Background = K.Raised,
+                Width = chipWidth, Height = chipHeight, CornerRadius = new CornerRadius(chipHeight / 2), Background = K.Raised,
                 Margin = new Thickness(i == 0 ? 0 : gap, 0, 0, 0)
             });
         Children.Add(baseRow);
 
         // O destaque estica por escala (não por Width/Height): zero passo de layout por quadro.
-        _hl.Width = chipWidth;
+        _hl.Width = chipWidth; _hl.Height = chipHeight; _hl.CornerRadius = new CornerRadius(chipHeight / 2);
         _hl.RenderTransformOrigin = new Point(0, 0.5);
         _hl.RenderTransform = new TransformGroup { Children = { _hlScale, _tt } };
         _hl.Opacity = 0;
@@ -428,11 +485,15 @@ public sealed class ChipRow : Grid
         {
             int idx = i;
             var fg = new SolidColorBrush(((SolidColorBrush)K.Label).Color);
-            var tb = K.T(labs[i], 12, fg, true); tb.FontFamily = K.FontMedium; tb.TextTrimming = TextTrimming.None;
-            tb.HorizontalAlignment = HorizontalAlignment.Center; tb.VerticalAlignment = VerticalAlignment.Center;
+            // K.Lbl: caixa de linha fixa e centrada, a mesma régua dos chips das Configurações.
+            var tb = K.Lbl(labs[i], fontSize, fg, false);
+            tb.FontFamily = K.FontMedium; tb.TextTrimming = TextTrimming.None;
+            // Borda de 1 DIP transparente: encolhe a caixa de conteúdo em 2 DIP e a linha de 20 px cai com a
+            // mesma folga em cima e embaixo (sem ela, 35 - 20 = 15 px dava 7,5 de cada lado e 1 px de erro).
             var hit = new Border
             {
-                Width = chipWidth, Height = 28, Background = Brushes.Transparent, Cursor = Cursors.Hand, Child = tb,
+                Width = chipWidth, Height = chipHeight, Background = Brushes.Transparent, Cursor = Cursors.Hand, Child = tb,
+                BorderThickness = new Thickness(1), BorderBrush = Brushes.Transparent,
                 Margin = new Thickness(i == 0 ? 0 : gap, 0, 0, 0)
             };
             // Opção de escolha: nome para o leitor de tela, foco visível e Enter/Espaço como num botão de verdade.
@@ -477,17 +538,16 @@ public sealed class ChipRow : Grid
     {
         double stretch = Math.Min(Math.Abs(_x.Velocity) * 0.016, 18);       // esticar/achatar, como na barra
         _hlScale.ScaleX = (_w + stretch) / _w;
-        _hlScale.ScaleY = (28 - Math.Min(stretch * 0.2, 4)) / 28;
+        _hlScale.ScaleY = (_h - Math.Min(stretch * 0.2, 4)) / _h;
         _tt.X = _x.Value - stretch / 2;
         double o = Math.Clamp(_o.Value, 0, 1);
         _hl.Opacity = o;
         double hlC = _x.Value + _w / 2;
-        var dark = ((SolidColorBrush)K.Fg).Color; var light = ((SolidColorBrush)K.Label).Color;
         for (int i = 0; i < _chips.Count; i++)
         {
             double cc = PosOf(i) + _w / 2;
             double t = Math.Clamp(1 - Math.Abs(hlC - cc) / (_w * 0.8), 0, 1) * o;
-            _chips[i].fg.Color = FK.Lerp(light, dark, t);
+            _chips[i].fg.Color = FK.Lerp(TextOff, TextOn, t);
         }
     }
 }

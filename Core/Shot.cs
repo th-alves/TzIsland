@@ -1,4 +1,9 @@
 using System.Globalization;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Automation;
+using System.Windows.Interop;
 using System.Windows.Media.Imaging;
 
 namespace TzIsland;
@@ -15,7 +20,12 @@ namespace TzIsland;
 /// capturada, então é seguro rodar em CI (e o código de saída vira 1 se algum caso sair em branco).
 public static class Shot
 {
-    public readonly record struct Args(string Dir, string State, string? Page, double Scale, double Dpi, bool Matrix, string? Look, bool Fixture)
+    /// <summary>--hover: pinta já no primeiro quadro os realces de mouse que o app desenha em camada própria
+    /// (linhas de Volume/Brilho e células de aparelho). O estado de hover de botão por template do WPF depende do
+    /// IsMouseOver, que é somente leitura e dirigido pelo gerenciador de entrada — esse não sai em PNG.
+    public static bool ForcedHover { get; private set; }
+
+    public readonly record struct Args(string Dir, string State, string? Page, double Scale, double Dpi, bool Matrix, string? Look, bool Fixture, bool Hover, bool Dump, string? FocusName)
     {
         /// <summary>Densidades que o Windows entrega de verdade (100%, 125%, 150% e 200%).</summary>
         public static readonly int[] Dpis = { 100, 125, 150, 200 };
@@ -30,8 +40,467 @@ public static class Shot
         string? Val(string k) { int j = Array.IndexOf(a, k); return j >= 0 && j + 1 < a.Length ? a[j + 1] : null; }
         double scale = double.TryParse(Val("--scale"), NumberStyles.Float, CultureInfo.InvariantCulture, out var sc) && sc > 0 ? sc : 1;
         double dpi = double.TryParse(Val("--dpi"), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? Math.Clamp(d, 50, 400) : 0;
+        ForcedHover = a.Contains("--hover");
         return new Args(a[i + 1], (Val("--state") ?? "collapsed").ToLowerInvariant(), Val("--page"),
-            Math.Clamp(scale, 0.5, 3), dpi, a.Contains("--matrix"), Val("--look")?.ToLowerInvariant(), a.Contains("--fixture"));
+            Math.Clamp(scale, 0.5, 3), dpi, a.Contains("--matrix"), Val("--look")?.ToLowerInvariant(), a.Contains("--fixture"),
+            ForcedHover, a.Contains("--dump"), Val("--focus"));
+    }
+
+    /// <summary>
+    /// Dump da árvore visual em texto: a régua objetiva de padronização (padding, raio, espessura de borda,
+    /// altura de botão/pílula, tamanho e peso de texto de cada cartão). Comparar páginas por PNG é aproximado;
+    /// isto lê os valores que o layout usou de verdade.
+    /// </summary>
+    public static string DumpTree(FrameworkElement root, string path)
+    {
+        var sb = new StringBuilder();
+        Walk(root, 0);
+        string? dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        File.WriteAllText(path, sb.ToString());
+        return path;
+
+        void Walk(DependencyObject node, int depth)
+        {
+            int n = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < n; i++)
+            {
+                var child = VisualTreeHelper.GetChild(node, i);
+                if (child is FrameworkElement fe) Line(fe, depth);
+                Walk(child, depth + 1);
+            }
+        }
+
+        void Line(FrameworkElement fe, int depth)
+        {
+            // Clip de layout: quando um filho é maior que o espaço que recebeu, o WPF o recorta em
+            // retângulo (sempre à direita/embaixo). É a causa de traço de anel/borda "comido" num
+            // canto só — invisível em dump de tamanhos, visível aqui.
+            var clip = System.Windows.Controls.Primitives.LayoutInformation.GetLayoutClip(fe)?.Bounds
+                       ?? fe.Clip?.Bounds;
+            if (clip is { } r && r.Width > 0 && r.Height > 0)
+                sb.Append(new string(' ', depth * 2)).Append("CLIP ").Append(fe.GetType().Name)
+                  .Append($" {fe.ActualWidth:0.#}x{fe.ActualHeight:0.#} ").AppendLine($"em {r.Left:0.#},{r.Top:0.#} {r.Width:0.#}x{r.Height:0.#}");
+            string? extra = fe switch
+            {
+                // Camada de realce de mouse (Tag "hover-row"): a régua do hover. Sem isto o dump não via o
+                // Border transparente (sem altura fixa, sem texto) e a comparação Volume × Brilho ficava no olho.
+                Border b when b.Tag is "hover-row" =>
+                    $"REALCE DE HOVER classe={b.GetType().Name} raio={b.CornerRadius.TopLeft:0.#} inset={T(b.Margin)}",
+                Border b when b.CornerRadius.TopLeft >= 18 =>
+                    $"CARD raio={b.CornerRadius.TopLeft:0.#} pad={T(b.Padding)} borda={b.BorderThickness.Left:0.#}",
+                Border b when b.CornerRadius.TopLeft >= 10 && b.Height is > 0 and <= 34 =>
+                    $"pilula h={b.Height:0.#} raio={b.CornerRadius.TopLeft:0.#}",
+                Button bt => $"btn h={(double.IsNaN(bt.Height) ? bt.ActualHeight : bt.Height):0.#} pad={T(bt.Padding)}",
+                TextBlock t => $"txt {t.FontSize:0.#}/{t.FontWeight}",
+                PillSlider s => $"slider h={s.Height:0.#}",
+                _ => null
+            };
+            if (extra == null) return;
+            // Y absoluto em DIP: é a régua dos vãos. Medir vão por pixel depende de threshold e de tinta
+            // (texto tem entrelinha, pílula escura não passa do limite) — aqui o valor é o do layout.
+            double x = 0, y = 0;
+            try { var p = fe.TranslatePoint(new Point(0, 0), root); x = p.X; y = p.Y; } catch (InvalidOperationException) { }
+            sb.Append(new string(' ', depth * 2)).Append(fe.GetType().Name).Append(' ')
+              .Append($"{fe.ActualWidth:0.#}x{fe.ActualHeight:0.#} ").Append($"em {x:0.#},{y:0.#} ").AppendLine(extra);
+        }
+
+        static string T(Thickness t) => $"{t.Left:0.#},{t.Top:0.#},{t.Right:0.#},{t.Bottom:0.#}";
+    }
+
+    /// <summary>
+    /// --measure: um retângulo por controle com rótulo (chip, botão, item da barra lateral) e o retângulo do
+    /// TextBlock dele, os dois em px de tela. É a régua da centralização: o script de medição lê a tinta do texto
+    /// dentro do retângulo do controle no mesmo PNG e compara as folgas de cima e de baixo.
+    /// </summary>
+    public static string DumpLabels(FrameworkElement root, string path, double scale)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("texto|cx|cy|cw|ch|borda|tx|ty|tw|th");
+        var seen = new HashSet<string>();
+        Walk(root, false);
+        string? dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        File.WriteAllText(path, sb.ToString());
+        return path;
+
+        // A prévia da ilha é um desenho, não um controle com rótulo: a subárvore dela fica de fora.
+        void Walk(DependencyObject node, bool inPreview)
+        {
+            int n = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < n; i++)
+            {
+                var child = VisualTreeHelper.GetChild(node, i);
+                bool skip = inPreview || child is IslandPreview;
+                if (child is FrameworkElement fe && !skip) Line(fe);
+                Walk(child, skip);
+            }
+        }
+
+        void Line(FrameworkElement fe)
+        {
+            double h = fe.ActualHeight, w = fe.ActualWidth;
+            // Controle com rótulo: chip, pílula, tile e botão. Container de linha (Grid/StackPanel) fica de fora:
+            // dentro de um cartão ele muda de altura conforme o conteúdo e não é um controle com rótulo só.
+            bool isControl = fe is Border or Button;
+            if (!isControl || h < 20 || h > 60 || w < 30) return;
+            var tb = Text(fe);
+            if (tb == null || fe is IslandPreview) return;
+            // Linha com ícone + rótulo + valor (Início, Mixer, Sistema): a régua vale para a linha inteira,
+            // então o retângulo do texto é a união dos textos dela.
+            var (tx, ty, tw, th2) = Union(fe);
+            if (th2 <= 0 || th2 > 26) return;   // duas linhas (nome + estado) não medem centragem de rótulo
+            var (cx, cy) = At(fe);
+            int border = fe is Border b ? (int)Math.Round(b.BorderThickness.Left * scale) : 0;
+            string line = $"{tb.Text}|{Px(cx)},{Px(cy)},{Px(w)},{Px(h)}|{border}|{Px(tx)},{Px(ty)},{Px(tw)},{Px(th2)}|{Layer(tb)}";
+            if (seen.Add(line)) sb.AppendLine(line);
+        }
+
+        // Camada sobre o texto: OpacityMask, Opacity parcial ou RenderTransform em qualquer ancestral
+        // rasterizam a subárvore e desligam o ClearType. É o outro defeito do print (texto com AA cinza).
+        string Layer(Visual leaf)
+        {
+            for (DependencyObject? p = VisualTreeHelper.GetParent(leaf); p != null && !ReferenceEquals(p, root); p = VisualTreeHelper.GetParent(p))
+            {
+                if (p is not FrameworkElement fe) continue;
+                if (fe.OpacityMask != null) return "MASK:" + fe.GetType().Name;
+                if (fe.Opacity < 0.99) return "OPAC";
+                if (fe.RenderTransform is { } rt && !IsIdentity(rt)) return "XFORM";
+            }
+            return "ok";
+        }
+
+        static bool IsIdentity(Transform t)
+        {
+            var m = t.Value;
+            return Math.Abs(m.M11 - 1) < 0.001 && Math.Abs(m.M22 - 1) < 0.001
+                && Math.Abs(m.M12) < 0.001 && Math.Abs(m.M21) < 0.001
+                && Math.Abs(m.OffsetX) < 0.01 && Math.Abs(m.OffsetY) < 0.01;
+        }
+
+        (double X, double Y) At(FrameworkElement fe)
+        {
+            try { var p = fe.TranslatePoint(new Point(0, 0), root); return (p.X, p.Y); }
+            catch (InvalidOperationException) { return (0, 0); }
+        }
+
+        int Px(double dip) => (int)Math.Round(dip * scale);
+
+        (double X, double Y, double W, double H) Union(FrameworkElement fe)
+        {
+            double x0 = double.MaxValue, y0 = double.MaxValue, x1 = double.MinValue, y1 = double.MinValue;
+            void Acc(DependencyObject node)
+            {
+                int n = VisualTreeHelper.GetChildrenCount(node);
+                for (int i = 0; i < n; i++)
+                {
+                    var ch = VisualTreeHelper.GetChild(node, i);
+                    if (ch is TextBlock t && t.Text.Length > 0 && t.FontSize >= 9 && !t.FontFamily.Source.Contains("Fluent"))
+                    {
+                        var (x, y) = At(t);
+                        x0 = Math.Min(x0, x); y0 = Math.Min(y0, y);
+                        x1 = Math.Max(x1, x + t.ActualWidth); y1 = Math.Max(y1, y + t.ActualHeight);
+                    }
+                    Acc(ch);
+                }
+            }
+            Acc(fe);
+            if (x1 < x0) { var (x, y) = At(fe); return (x, y, 0, 0); }
+            return (x0, y0, x1 - x0, y1 - y0);
+        }
+
+        static bool HasShape(DependencyObject node)
+        {
+            int n = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < n; i++)
+            {
+                var ch = VisualTreeHelper.GetChild(node, i);
+                if (ch is System.Windows.Shapes.Path or IslandPreview) return true;
+                if (HasShape(ch)) return true;
+            }
+            return false;
+        }
+
+        static int Texts(DependencyObject node)
+        {
+            int n = VisualTreeHelper.GetChildrenCount(node), c = 0;
+            for (int i = 0; i < n; i++)
+            {
+                var ch = VisualTreeHelper.GetChild(node, i);
+                if (ch is TextBlock t && t.Text.Length > 0 && !t.FontFamily.Source.Contains("Fluent")) c++;
+                c += Texts(ch);
+            }
+            return c;
+        }
+
+        // O rótulo é o primeiro texto visível do controle; glifos de ícone (Segoe Fluent) não contam.
+        static TextBlock? Text(DependencyObject node)
+        {
+            int n = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < n; i++)
+            {
+                var c = VisualTreeHelper.GetChild(node, i);
+                if (c is TextBlock t && t.Text.Length > 0 && t.FontSize >= 9
+                    && !t.FontFamily.Source.Contains("Fluent") && !t.FontFamily.Source.Contains("MDL2"))
+                    return t;
+                if (c is Button bt && bt.Content is string s && s.Length > 0) return null;
+                if (Text(c) is { } found) return found;
+            }
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// --measure: um registro por cartão de Configurações (raio 24 + CardPad) com a altura real, a altura do
+    /// conteúdo e as sobras. É a régua do "cartão com muito espaço sobrando": o cartão fecha logo depois do
+    /// conteúdo (sobra no fim = CardPad.Bottom) e o conteúdo usa a largura útil (sobra lateral = CardPad.Left).
+    /// </summary>
+    public static string DumpCards(FrameworkElement root, string path, double scale)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("cartao|altura_dip|altura_px|conteudo_dip|sobra_fim_dip|sobra_fim_px|sobra_esq_dip|sobra_dir_dip|filhos");
+        Walk(root);
+        string? dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        File.WriteAllText(path, sb.ToString());
+        return path;
+
+        void Walk(DependencyObject node)
+        {
+            int n = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < n; i++)
+            {
+                var ch = VisualTreeHelper.GetChild(node, i);
+                if (ch is Border b && IsCard(b)) Line(b);
+                Walk(ch);
+            }
+        }
+
+        static bool IsCard(Border b) =>
+            b.CornerRadius.TopLeft >= K.Radius - 0.5
+            && Math.Abs(b.Padding.Left - K.CardPad.Left) < 0.01 && Math.Abs(b.Padding.Top - K.CardPad.Top) < 0.01
+            && b.Child is StackPanel;
+
+        void Line(Border card)
+        {
+            var inner = (FrameworkElement)card.Child;
+            var (cx, cy) = At(card);
+            var (ix, iy) = At(inner);
+            double h = card.ActualHeight, w = card.ActualWidth;
+            double bottom = cy + h - (iy + inner.ActualHeight);
+            sb.AppendLine($"{Title(card) ?? "?"}|{h:0.#}|{Math.Round(h * scale)}|{inner.ActualHeight:0.#}|" +
+                          $"{bottom:0.#}|{Math.Round(bottom * scale)}|{ix - cx:0.#}|{cx + w - (ix + inner.ActualWidth):0.#}|{((Panel)inner).Children.Count}");
+        }
+
+        (double X, double Y) At(FrameworkElement fe)
+        {
+            try { var p = fe.TranslatePoint(new Point(0, 0), root); return (p.X, p.Y); }
+            catch (InvalidOperationException) { return (0, 0); }
+        }
+
+        // Título do cartão: o primeiro texto visível (os glifos de ícone usam a fonte Fluent e não contam).
+        static string? Title(DependencyObject node)
+        {
+            int n = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < n; i++)
+            {
+                var c = VisualTreeHelper.GetChild(node, i);
+                if (c is TextBlock t && t.Text.Length > 0 && !t.FontFamily.Source.Contains("Fluent") && !t.FontFamily.Source.Contains("MDL2"))
+                    return t.Text;
+                if (Title(c) is { } found) return found;
+            }
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// --measure: por cartão, cada linha (filho direto do corpo) com a ocupação horizontal em % da largura útil.
+    /// A ocupação é o vão entre a PRIMEIRA e a ÚLTIMA tinta da linha (texto, chip, pílula, campo), não a caixa do
+    /// painel: um Grid estica até a borda mesmo com o conteúdo só à esquerda, e a caixa mentiria. Linha com
+    /// ocupação abaixo de 90% é uma faixa vazia à direita.
+    /// </summary>
+    public static string DumpRows(FrameworkElement root, string path, double scale)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("cartao|linha|rotulo|ocupacao_pct|inicio_dip|fim_dip|largura_util_dip|largura_util_px");
+        Walk(root);
+        string? dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        File.WriteAllText(path, sb.ToString());
+        return path;
+
+        void Walk(DependencyObject node)
+        {
+            int n = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < n; i++)
+            {
+                var ch = VisualTreeHelper.GetChild(node, i);
+                if (ch is Border b && IsCard(b)) Lines(b);
+                Walk(ch);
+            }
+        }
+
+        static bool IsCard(Border b) =>
+            b.CornerRadius.TopLeft >= K.Radius - 0.5
+            && Math.Abs(b.Padding.Left - K.CardPad.Left) < 0.01 && Math.Abs(b.Padding.Top - K.CardPad.Top) < 0.01
+            && b.Child is StackPanel;
+
+        (double X, double Y) At(FrameworkElement fe)
+        {
+            try { var p = fe.TranslatePoint(new Point(0, 0), root); return (p.X, p.Y); }
+            catch (InvalidOperationException) { return (0, 0); }
+        }
+
+        void Lines(Border card)
+        {
+            if (card.Child is not StackPanel outer) return;
+            var body = outer.Children.OfType<Panel>().LastOrDefault();
+            if (body == null) return;
+            var (ix, _) = At(body);
+            double width = body.ActualWidth;
+            if (width <= 0) return;
+            string title = Title(card) ?? "?";
+            int row = 0;
+            foreach (UIElement child in body.Children)
+            {
+                row++;
+                if (Ink(child) is not { } ink) { sb.AppendLine($"{title}|{row}|(oculto)|0|0|0|{width:0.#}|{Math.Round(width * scale)}"); continue; }
+                double left = ink.Left - ix, right = ink.Right - ix;
+                double span = Math.Max(0, right - left);
+                double pct = Math.Clamp(span / width * 100, 0, 100);
+                sb.AppendLine($"{title}|{row}|{Label(child)}|{pct:0}|{left:0.#}|{right:0.#}|{width:0.#}|{Math.Round(width * scale)}");
+            }
+        }
+
+        // Título do cartão: o primeiro texto visível (os glifos de ícone usam a fonte Fluent e não contam).
+        static string? Title(DependencyObject node)
+        {
+            int n = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < n; i++)
+            {
+                var c = VisualTreeHelper.GetChild(node, i);
+                if (c is TextBlock t && t.Text.Length > 0 && !t.FontFamily.Source.Contains("Fluent") && !t.FontFamily.Source.Contains("MDL2"))
+                    return t.Text;
+                if (Title(c) is { } found) return found;
+            }
+            return null;
+        }
+
+        // Tinta da linha: menor esquerda e maior direita entre as folhas visíveis. Um painel com filhos conta pelos
+        // filhos, nunca pela própria caixa esticada.
+        (double Left, double Right)? Ink(DependencyObject node)
+        {
+            if (node is FrameworkElement fe && (fe.ActualWidth <= 0 || fe.ActualHeight <= 0 || fe.Visibility != Visibility.Visible)) return null;
+            (double Left, double Right)? res = null;
+            int n = VisualTreeHelper.GetChildrenCount(node);
+            if (n == 0 && node is UIElement u)
+            {
+                var a = Bounds(u);
+                return a.Width > 0 ? (a.Left, a.Right) : null;
+            }
+            for (int i = 0; i < n; i++)
+                if (Ink(VisualTreeHelper.GetChild(node, i)) is { } r)
+                    res = res is { } cur ? (Math.Min(cur.Left, r.Left), Math.Max(cur.Right, r.Right)) : r;
+            return res;
+        }
+
+        Rect Bounds(UIElement u)
+        {
+            try
+            {
+                var p0 = u.TranslatePoint(new Point(0, 0), root);
+                var p1 = u.TranslatePoint(new Point(((FrameworkElement)u).ActualWidth, ((FrameworkElement)u).ActualHeight), root);
+                return new Rect(p0, p1);
+            }
+            catch (InvalidOperationException) { return Rect.Empty; }
+        }
+
+        static string Label(DependencyObject node)
+        {
+            int n = VisualTreeHelper.GetChildrenCount(node);
+            for (int i = 0; i < n; i++)
+            {
+                var c = VisualTreeHelper.GetChild(node, i);
+                if (c is TextBlock t && t.Text.Length > 0 && !t.FontFamily.Source.Contains("Fluent") && !t.FontFamily.Source.Contains("MDL2"))
+                    return t.Text.Length > 34 ? t.Text[..34] : t.Text;
+                string s = Label(c);
+                if (s.Length > 0) return s;
+            }
+            return "";
+        }
+    }
+
+    /// <summary>--focus &lt;nome&gt;: leva o foco de teclado a um controle pelo nome de automação e liga as pistas
+    /// de teclado, para o anel de foco sair no PNG como sairia depois de um Tab.</summary>
+    public static bool FocusBy(FrameworkElement root, string name)
+    {
+        if (Find(root) is not { } el) return false;
+        ShowCues(root);
+        if (Window.GetWindow(root) is { } win)
+        {
+            win.Activate();
+            win.Focus();
+            FocusManager.SetFocusedElement(win, el);
+        }
+        bool ok = el.Focus();
+        Keyboard.Focus(el);
+        var layerEl = System.Windows.Documents.AdornerLayer.GetAdornerLayer(el);
+        var layerRoot = System.Windows.Documents.AdornerLayer.GetAdornerLayer(root);
+        Log.Write($"shot: focus {el.GetType().Name} ok={ok} kbFocus={el.IsKeyboardFocused} ativo={Window.GetWindow(root)?.IsActive} " +
+                  $"camadaEl={(layerEl != null)} camadaRoot={(layerRoot != null)} adornos={layerEl?.GetAdorners(el)?.Length ?? -1}");
+        return true;
+
+        FrameworkElement? Find(DependencyObject node)
+        {
+            if (node is FrameworkElement fe && fe.Focusable && string.Equals(AutomationProperties.GetName(fe), name, StringComparison.CurrentCultureIgnoreCase))
+                return fe;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(node); i++)
+                if (Find(VisualTreeHelper.GetChild(node, i)) is { } hit) return hit;
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Liga as pistas de teclado (o que o WPF chama de ShowKeyboardCues) para o anel de foco sair no PNG como
+    /// depois de um Tab. A propriedade é interna no WPF e o WPF só a liga pelo gerenciador de entrada, então o
+    /// harness a escreve por reflexão — é código de desenvolvimento, não caminho de produto.
+    /// </summary>
+    static void ShowCues(DependencyObject root)
+    {
+        const BindingFlags F = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+        // EnableKeyboardCues(elemento, true) é o caminho que o próprio WPF usa quando chega um Tab; é ele que
+        // faz o anel de foco ser desenhado. Escrever só o DP (ShowKeyboardCuesProperty) é coagido de volta.
+        if (typeof(KeyboardNavigation).GetMethod("EnableKeyboardCues", F) is { } m)
+        {
+            m.Invoke(null, new object[] { root, true });
+            Log.Write("shot: pistas de teclado ligadas");
+            return;
+        }
+        var prop = typeof(KeyboardNavigation).GetField("ShowKeyboardCuesProperty", F)?.GetValue(null) as DependencyProperty;
+        if (prop != null) { root.SetValue(prop, true); Log.Write("shot: pistas de teclado ligadas (DP)"); }
+        else Log.Write("shot: ShowKeyboardCuesProperty nao encontrada");
+    }
+
+    /// <summary>
+    /// Recorta um PNG já salvo. É o método de comparação por painel do harness: a medida sai do mesmo arquivo
+    /// que o render, então crop e tela inteira nunca discordam.
+    /// </summary>
+    public static string Crop(string source, string path, Int32Rect rect)
+    {
+        using var fs = File.OpenRead(source);
+        var frame = BitmapDecoder.Create(fs, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad).Frames[0];
+        var r = new Int32Rect(
+            Math.Clamp(rect.X, 0, Math.Max(0, frame.PixelWidth - 1)),
+            Math.Clamp(rect.Y, 0, Math.Max(0, frame.PixelHeight - 1)),
+            Math.Clamp(rect.Width, 1, Math.Max(1, frame.PixelWidth - Math.Clamp(rect.X, 0, frame.PixelWidth - 1))),
+            Math.Clamp(rect.Height, 1, Math.Max(1, frame.PixelHeight - Math.Clamp(rect.Y, 0, frame.PixelHeight - 1))));
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(new CroppedBitmap(frame, r)));
+        string? dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        using var outFs = File.Create(path);
+        enc.Save(outFs);
+        return path;
     }
 
     /// <summary>Tamanho real do PNG e fração de pixels com alfa (o quanto foi de fato desenhado).</summary>
@@ -107,6 +576,95 @@ public static class Shot
     /// com mais pixels — é o que um monitor de 150% faz com a ilha de verdade.
     /// Com <paramref name="tag"/> o nome vira "nome-tag.png" (é o que a matriz de DPI usa).
     /// </summary>
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
+
+    /// <summary>
+    /// Captura o HWND já composto pelo DWM, em pixels de dispositivo e COM ClearType. O RenderTargetBitmap (Save)
+    /// rasteriza em superfície transparente e só produz AA cinza: para conferir nitidez a 125% é preciso o quadro real.
+    /// </summary>
+    public static string CaptureWindow(Window win, string dir, string name)
+    {
+        var hwnd = new WindowInteropHelper(win).Handle;
+        GetWindowRect(hwnd, out var r);
+        int w = Math.Max(1, r.R - r.L), h = Math.Max(1, r.B - r.T);
+        using var bmp = new System.Drawing.Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using (var g = System.Drawing.Graphics.FromImage(bmp))
+        {
+            IntPtr hdc = g.GetHdc();
+            PrintWindow(hwnd, hdc, 2);   // PW_RENDERFULLCONTENT
+            g.ReleaseHdc(hdc);
+        }
+        Directory.CreateDirectory(dir);
+        string path = Path.Combine(dir, name + ".png");
+        bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        return path;
+    }
+
+    /// <summary>Recorta em pixels do arquivo e amplia com vizinho mais próximo (para enxergar o AA, não borrar).</summary>
+    public static string ZoomCrop(string src, string dst, System.Windows.Int32Rect rect, int factor)
+    {
+        using var img = new System.Drawing.Bitmap(src);
+        var area = new System.Drawing.Rectangle(rect.X, rect.Y, Math.Max(1, rect.Width), Math.Max(1, rect.Height));
+        using var big = new System.Drawing.Bitmap(area.Width * factor, area.Height * factor);
+        using (var g = System.Drawing.Graphics.FromImage(big))
+        {
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+            g.DrawImage(img, new System.Drawing.Rectangle(0, 0, big.Width, big.Height), area, System.Drawing.GraphicsUnit.Pixel);
+        }
+        big.Save(dst, System.Drawing.Imaging.ImageFormat.Png);
+        return dst;
+    }
+
+    /// <summary>
+    /// Captura a TELA em volta da janela (não o HWND): é a única forma de ver o que a região da janela realmente
+    /// mostra — o PrintWindow desenha a janela inteira, inclusive a parte que a região recortou.
+    /// </summary>
+    public static string CaptureWindowArea(Window win, string dir, string name, int pad = 15)
+    {
+        var hwnd = new WindowInteropHelper(win).Handle;
+        GetWindowRect(hwnd, out var r);
+        // Pixels físicos: as coordenadas de tela já vêm assim do GetWindowRect.
+        int w = Math.Max(1, r.R - r.L + pad * 2), h = Math.Max(1, r.B - r.T + pad * 2);
+        using var bmp = new System.Drawing.Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using (var g = System.Drawing.Graphics.FromImage(bmp))
+            g.CopyFromScreen(r.L - pad, r.T - pad, 0, 0, new System.Drawing.Size(w, h));
+        Directory.CreateDirectory(dir);
+        string path = Path.Combine(dir, name + ".png");
+        bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        return path;
+    }
+
+    /// <summary>
+    /// Pixels escuros que a captura de base (janela escondida) não tinha e que estão FORA da silhueta: é o resto
+    /// preto que o recorte deixou para trás. Devolve a contagem e a caixa da área afetada, em pixels da janela.
+    /// </summary>
+    public static (int Count, string Box) BlackOutside(string baseline, string shot, System.Windows.Int32Rect island, int pad = 15)
+    {
+        using var a = new System.Drawing.Bitmap(baseline);
+        using var b = new System.Drawing.Bitmap(shot);
+        int n = 0, x0 = int.MaxValue, y0 = int.MaxValue, x1 = -1, y1 = -1;
+        // Passo 2: amostra suficiente para achar uma área grande, e 4x mais rápido no GetPixel.
+        for (int y = 0; y < b.Height; y += 2)
+            for (int x = 0; x < b.Width; x += 2)
+            {
+                int wx = x - pad, wy = y - pad;
+                if (wx >= island.X && wx < island.X + island.Width && wy >= island.Y && wy < island.Y + island.Height) continue;
+                var pb = b.GetPixel(x, y); var pa = a.GetPixel(x, y);
+                // PRETO PURO: é a cor da superfície da janela onde nada foi desenhado. O fundo (vídeo, papel de
+                // parede) nunca è exatamente 0,0,0 — usar "escuro" daria falso positivo em toda cena escura.
+                int lb = pb.R + pb.G + pb.B, la = pa.R + pa.G + pa.B;
+                if (lb <= 6 && la > 40)
+                {
+                    n++;
+                    x0 = Math.Min(x0, wx); y0 = Math.Min(y0, wy); x1 = Math.Max(x1, wx); y1 = Math.Max(y1, wy);
+                }
+            }
+        return (n, n == 0 ? "-" : $"{x0},{y0}..{x1},{y1}");
+    }
+
     public static string Save(FrameworkElement root, double width, double height, string dir, string name, double scale, string? tag = null)
     {
         Directory.CreateDirectory(dir);
